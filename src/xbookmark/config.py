@@ -26,7 +26,7 @@ class Settings(BaseModel):
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     allow_external_vision: bool = False
     vision_provider: str | None = None
-    vision_model: str | None = None
+    vision_model: str | None = "gpt-5.6-luna"
 
     @classmethod
     def load(cls, config_path: Path | None = None) -> "Settings":

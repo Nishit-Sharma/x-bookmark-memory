@@ -701,6 +701,41 @@ class ArchiveDB:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def store_media_text(
+        self,
+        media_id: str,
+        *,
+        kind: str,
+        text: str,
+        provenance: dict[str, Any],
+        content_hash: str,
+    ) -> None:
+        columns = {
+            "image_ocr": "ocr_text",
+            "image_description": "vision_description",
+            "media_transcript": "transcript",
+        }
+        try:
+            column = columns[kind]
+        except KeyError as exc:
+            raise ValueError(f"unsupported media text kind: {kind}") from exc
+        media = self.get_media(media_id)
+        if media is None:
+            raise KeyError(media_id)
+        with self.connection:
+            self.connection.execute(
+                f"UPDATE media SET {column} = ?, updated_at = ? WHERE media_id = ?",
+                (text, _utcnow(), media_id),
+            )
+        self.upsert_document(
+            f"{kind}:{media_id}",
+            str(media["tweet_id"]),
+            kind,
+            text,
+            provenance,
+            content_hash,
+        )
+
     def get_media_text(self, media_id: str) -> dict[str, Any] | None:
         row = self.connection.execute(
             """

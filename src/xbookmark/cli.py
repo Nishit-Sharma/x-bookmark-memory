@@ -15,7 +15,7 @@ from xbookmark.index.reindex import ReindexService
 from xbookmark.search.service import SearchService
 from xbookmark.mcp.server import create_mcp_server
 from xbookmark.mcp.tools import BookmarkTools
-from xbookmark.enrich.coordinator import EnrichmentCoordinator
+from xbookmark.enrich.coordinator import build_enrichment_coordinator
 
 app = typer.Typer(no_args_is_help=True)
 import_app = typer.Typer(no_args_is_help=True)
@@ -126,7 +126,7 @@ def enrich(
     data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
 ) -> None:
     db = _db(data_dir)
-    coordinator = EnrichmentCoordinator(db, db.path.parent)
+    coordinator = build_enrichment_coordinator(db, Settings.load())
     queued = coordinator.enqueue_all()
     summary = coordinator.process(budget=budget)
     typer.echo(
