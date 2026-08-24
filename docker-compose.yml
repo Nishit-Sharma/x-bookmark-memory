@@ -1,0 +1,22 @@
+services:
+  scheduler:
+    build: .
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          xbookmark sync --enrich-budget 100
+          sleep 10800
+        done
+    environment:
+      XBOOKMARK_DATA_DIR: /data
+      XBOOKMARK_SOURCE_ADAPTER: ${XBOOKMARK_SOURCE_ADAPTER:-tweetxvault}
+      XBOOKMARK_X_API_USER_ID: ${XBOOKMARK_X_API_USER_ID:-}
+      XBOOKMARK_X_API_ACCESS_TOKEN: ${XBOOKMARK_X_API_ACCESS_TOKEN:-}
+      TWEETXVAULT_AUTH_TOKEN: ${TWEETXVAULT_AUTH_TOKEN:-}
+      TWEETXVAULT_CT0: ${TWEETXVAULT_CT0:-}
+      TWEETXVAULT_USER_ID: ${TWEETXVAULT_USER_ID:-}
+    volumes:
+      - ./data:/data
+      - ./config:/root/.config/x-bookmark-memory:ro

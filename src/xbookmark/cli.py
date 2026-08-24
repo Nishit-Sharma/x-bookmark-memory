@@ -20,10 +20,17 @@ from xbookmark.search.service import SearchService
 from xbookmark.mcp.server import create_mcp_server
 from xbookmark.mcp.tools import BookmarkTools
 from xbookmark.enrich.coordinator import build_enrichment_coordinator
+from xbookmark.doctor import Doctor
+from xbookmark.export.backup import create_backup, restore_backup
+from xbookmark.export.jsonl import export_jsonl
+from xbookmark.export.markdown import export_markdown
+from xbookmark.paths import ArchivePaths
 
 app = typer.Typer(no_args_is_help=True)
 import_app = typer.Typer(no_args_is_help=True)
+export_app = typer.Typer(no_args_is_help=True)
 app.add_typer(import_app, name="import")
+app.add_typer(export_app, name="export")
 
 
 def _db(data_dir: Path | None = None) -> ArchiveDB:
@@ -205,6 +212,74 @@ def enrich(
         f"queued={queued} claimed={summary.claimed} completed={summary.completed} failed={summary.failed}"
     )
     db.close()
+
+
+@export_app.command("jsonl")
+def export_jsonl_command(
+    path: Path,
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    db = _db(data_dir)
+    try:
+        result = export_jsonl(db, path)
+    finally:
+        db.close()
+    typer.echo(str(result))
+
+
+@export_app.command("markdown")
+def export_markdown_command(
+    path: Path,
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    db = _db(data_dir)
+    try:
+        result = export_markdown(db, path)
+    finally:
+        db.close()
+    typer.echo(str(result))
+
+
+@app.command("backup")
+def backup_command(
+    path: Path,
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+    include_secrets: Annotated[bool, typer.Option("--include-secrets")] = False,
+) -> None:
+    settings = Settings.load()
+    root = data_dir or settings.data_dir
+    paths = ArchivePaths(data_dir=root, config_path=ArchivePaths.defaults().config_path)
+    manifest = create_backup(paths, path, include_secrets=include_secrets)
+    typer.echo(f"files={len(manifest.files)} path={path}")
+
+
+@app.command("restore")
+def restore_command(
+    path: Path,
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    settings = Settings.load()
+    destination = data_dir or settings.data_dir
+    try:
+        restore_backup(path, destination)
+    except (ValueError, OSError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(str(destination))
+
+
+@app.command("doctor")
+def doctor_command(
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    settings = Settings.load()
+    if data_dir is not None:
+        settings = settings.model_copy(update={"data_dir": data_dir})
+    results = Doctor(settings).run()
+    for result in results:
+        typer.echo(f"{result.status}	{result.name}	{result.message}")
+    if any(result.status == "error" for result in results):
+        raise typer.Exit(code=1)
 
 
 @app.command("mcp")
