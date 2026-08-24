@@ -9,6 +9,10 @@ import typer
 from xbookmark.config import Settings
 from xbookmark.db import ArchiveDB
 from xbookmark.ingest.xarchive import XArchiveSource
+from xbookmark.ingest.scrollmark import ScrollmarkSource
+from xbookmark.ingest.tweetxvault import TweetxvaultSource
+from xbookmark.ingest.official_api import OfficialXAPISource
+from xbookmark.ingest.sync import SyncService
 from xbookmark.index.embeddings import FastEmbedProvider, OptionalFeatureUnavailable
 from xbookmark.index.hybrid import LanceHybridIndex
 from xbookmark.index.reindex import ReindexService
@@ -51,6 +55,74 @@ def import_xarchive(
         inserted += int(result.inserted)
         updated += int(result.updated)
     typer.echo(f"inserted={inserted} updated={updated}")
+    db.close()
+
+
+@import_app.command("scrollmark")
+def import_scrollmark(
+    file: Path,
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    db = _db(data_dir)
+    inserted = 0
+    updated = 0
+    for bookmark in ScrollmarkSource(file).iter_bookmarks(None):
+        result = db.upsert_source_bookmark(bookmark)
+        inserted += int(result.inserted)
+        updated += int(result.updated)
+    typer.echo(f"inserted={inserted} updated={updated}")
+    db.close()
+
+
+def _sync_source(settings: Settings, source_name: str):
+    if source_name == "tweetxvault":
+        if settings.tweetxvault_export_path is not None:
+            return TweetxvaultSource(export_path=settings.tweetxvault_export_path)
+        return TweetxvaultSource(executable=settings.tweetxvault_executable)
+    if source_name == "official_api":
+        if not settings.x_api_user_id or not settings.x_api_access_token:
+            raise ValueError(
+                "official_api requires XBOOKMARK_X_API_USER_ID and "
+                "XBOOKMARK_X_API_ACCESS_TOKEN"
+            )
+        return OfficialXAPISource(
+            user_id=settings.x_api_user_id,
+            access_token=settings.x_api_access_token,
+        )
+    raise ValueError(f"unsupported sync source: {source_name}")
+
+
+@app.command("sync")
+def sync(
+    source: Annotated[str | None, typer.Option("--source")] = None,
+    enrich: Annotated[bool, typer.Option("--enrich/--no-enrich")] = True,
+    enrich_budget: Annotated[int, typer.Option("--enrich-budget", min=0)] = 100,
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    settings = Settings.load()
+    source_name = source or settings.source_adapter
+    db = _db(data_dir)
+    try:
+        adapter = _sync_source(settings, source_name)
+        summary = SyncService(
+            db, db.path.parent, settings=settings.model_copy(update={"data_dir": db.path.parent})
+        ).run(
+            adapter,
+            source_name=source_name,
+            enrich=enrich,
+            enrich_budget=enrich_budget,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        typer.echo(str(exc), err=True)
+        db.close()
+        raise typer.Exit(code=2) from exc
+    if summary.already_running:
+        typer.echo("already running")
+    else:
+        typer.echo(
+            f"inserted={summary.inserted} updated={summary.updated} queued={summary.queued} "
+            f"enriched={summary.enriched} failed={summary.failed_enrichment}"
+        )
     db.close()
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 import sqlite3
 import zlib
 from collections.abc import Iterator
@@ -206,12 +207,15 @@ class ArchiveDB:
         ).fetchone()
         return int(row["id"])
 
-    def upsert_source_bookmark(self, bookmark: SourceBookmark) -> UpsertResult:
+    def upsert_source_bookmark(
+        self, bookmark: SourceBookmark, *, commit: bool = True
+    ) -> UpsertResult:
         now = _utcnow()
         existing = self.connection.execute(
             "SELECT raw_record_id FROM bookmarks WHERE tweet_id = ?", (bookmark.tweet_id,)
         ).fetchone()
-        with self.connection:
+        transaction = self.connection if commit else nullcontext()
+        with transaction:
             raw_record_id = self._store_raw(bookmark)
             self.connection.execute(
                 """
@@ -357,6 +361,33 @@ class ArchiveDB:
                 ),
             )
         return UpsertResult(inserted=existing is None, updated=existing is not None, raw_record_id=raw_record_id)
+
+
+    def get_source_checkpoint(self, source_adapter: str) -> "SourceCursor | None":
+        from xbookmark.models import SourceCursor
+
+        row = self.connection.execute(
+            "SELECT cursor_value FROM source_checkpoints WHERE source_adapter = ?",
+            (source_adapter,),
+        ).fetchone()
+        if row is None or row["cursor_value"] is None:
+            return None
+        return SourceCursor(value=str(row["cursor_value"]))
+
+    def set_source_checkpoint(
+        self, source_adapter: str, cursor: "SourceCursor | None", *, commit: bool = True
+    ) -> None:
+        transaction = self.connection if commit else nullcontext()
+        with transaction:
+            self.connection.execute(
+                """
+                INSERT INTO source_checkpoints (source_adapter, cursor_value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(source_adapter) DO UPDATE SET
+                    cursor_value=excluded.cursor_value, updated_at=excluded.updated_at
+                """,
+                (source_adapter, cursor.value if cursor else None, _utcnow()),
+            )
 
     def get_bookmark(self, tweet_id: str) -> dict[str, Any] | None:
         row = self.connection.execute(

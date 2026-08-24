@@ -18,6 +18,8 @@ class Settings(BaseModel):
     source_adapter: str = "tweetxvault"
     tweetxvault_executable: str = "tweetxvault"
     tweetxvault_export_path: Path | None = None
+    x_api_user_id: str | None = None
+    x_api_access_token: str | None = None
     enrichment_concurrency: int = 4
     link_crawl_timeout_seconds: float = 15.0
     link_max_bytes: int = 8 * 1024 * 1024
@@ -45,6 +47,8 @@ class Settings(BaseModel):
             "XBOOKMARK_SOURCE_ADAPTER": ("source_adapter", str),
             "XBOOKMARK_TWEETXVAULT_EXECUTABLE": ("tweetxvault_executable", str),
             "XBOOKMARK_TWEETXVAULT_EXPORT_PATH": ("tweetxvault_export_path", Path),
+            "XBOOKMARK_X_API_USER_ID": ("x_api_user_id", str),
+            "XBOOKMARK_X_API_ACCESS_TOKEN": ("x_api_access_token", str),
         }
         for env_name, (field, caster) in env_map.items():
             if raw := os.getenv(env_name):
