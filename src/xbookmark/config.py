@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+import os
+import tomllib
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict
+
+from xbookmark.paths import ArchivePaths
+
+
+class Settings(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    data_dir: Path = ArchivePaths.defaults().data_dir
+    log_level: str = "INFO"
+    source_adapter: str = "tweetxvault"
+    tweetxvault_executable: str = "tweetxvault"
+    tweetxvault_export_path: Path | None = None
+    enrichment_concurrency: int = 4
+    link_crawl_timeout_seconds: float = 15.0
+    link_max_bytes: int = 8 * 1024 * 1024
+    media_max_bytes: int = 250 * 1024 * 1024
+    transcription_max_seconds: int = 60 * 60
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    allow_external_vision: bool = False
+    vision_provider: str | None = None
+    vision_model: str | None = None
+
+    @classmethod
+    def load(cls, config_path: Path | None = None) -> "Settings":
+        defaults = ArchivePaths.defaults()
+        path = config_path or defaults.config_path
+        values: dict[str, Any] = {}
+        if path.exists():
+            with path.open("rb") as handle:
+                loaded = tomllib.load(handle)
+            if isinstance(loaded, dict):
+                values.update(loaded)
+
+        env_map: dict[str, tuple[str, type[Any]]] = {
+            "XBOOKMARK_DATA_DIR": ("data_dir", Path),
+            "XBOOKMARK_LOG_LEVEL": ("log_level", str),
+            "XBOOKMARK_SOURCE_ADAPTER": ("source_adapter", str),
+            "XBOOKMARK_TWEETXVAULT_EXECUTABLE": ("tweetxvault_executable", str),
+            "XBOOKMARK_TWEETXVAULT_EXPORT_PATH": ("tweetxvault_export_path", Path),
+        }
+        for env_name, (field, caster) in env_map.items():
+            if raw := os.getenv(env_name):
+                values[field] = caster(raw)
+
+        if raw := os.getenv("XBOOKMARK_ALLOW_EXTERNAL_VISION"):
+            values["allow_external_vision"] = raw.lower() in {"1", "true", "yes", "on"}
+        return cls.model_validate(values)

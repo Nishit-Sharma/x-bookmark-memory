@@ -1,0 +1,58 @@
+[
+  {
+    "id_str": "1001",
+    "full_text": "Persistent memory for coding agents works better when the retrieval layer keeps provenance.",
+    "created_at": "2026-07-10T14:00:00Z",
+    "bookmarked_at": "2026-07-11T10:00:00Z",
+    "lang": "en",
+    "conversation_id_str": "1001",
+    "user": {
+      "id_str": "u1",
+      "screen_name": "alice",
+      "name": "Alice Example",
+      "description": "Builds agent infrastructure",
+      "profile_image_url_https": "https://pbs.twimg.com/profile_images/alice.jpg"
+    },
+    "entities": {
+      "urls": [
+        {
+          "expanded_url": "https://example.com/agent-memory",
+          "display_url": "example.com/agent-memory"
+        }
+      ]
+    },
+    "bookmarkFolder": "AI",
+    "extra_unknown": {"keep": true}
+  },
+  {
+    "id": "1002",
+    "text": "A neat visual walkthrough of retrieval augmented generation.",
+    "created_at": "2026-07-12T15:00:00Z",
+    "author": {
+      "id": "u2",
+      "username": "bob",
+      "display_name": "Bob Example"
+    },
+    "media": [
+      {
+        "id": "m1",
+        "type": "photo",
+        "media_url_https": "https://pbs.twimg.com/media/example.jpg",
+        "width": 1200,
+        "height": 800
+      }
+    ],
+    "folders": ["Research", "AI"]
+  },
+  {
+    "id_str": "1003",
+    "full_text": "SQLite is underrated for local-first personal knowledge tools.",
+    "created_at": "2026-07-13T16:00:00Z",
+    "user": {
+      "id_str": "u1",
+      "screen_name": "alice",
+      "name": "Alice Example"
+    },
+    "quoted_status_id_str": "9000"
+  }
+]
