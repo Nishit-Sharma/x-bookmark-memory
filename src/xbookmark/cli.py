@@ -9,6 +9,9 @@ import typer
 from xbookmark.config import Settings
 from xbookmark.db import ArchiveDB
 from xbookmark.ingest.xarchive import XArchiveSource
+from xbookmark.index.embeddings import FastEmbedProvider, OptionalFeatureUnavailable
+from xbookmark.index.hybrid import LanceHybridIndex
+from xbookmark.index.reindex import ReindexService
 from xbookmark.search.service import SearchService
 
 app = typer.Typer(no_args_is_help=True)
@@ -71,6 +74,46 @@ def show(
         db.close()
         raise typer.Exit(code=1)
     typer.echo(json.dumps(detail, ensure_ascii=False, default=str, indent=2))
+    db.close()
+
+
+def _hybrid(db: ArchiveDB) -> LanceHybridIndex:
+    settings = Settings.load()
+    return LanceHybridIndex(db.path.parent / "lancedb", FastEmbedProvider(settings.embedding_model))
+
+
+@app.command("reindex")
+def reindex(
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    db = _db(data_dir)
+    try:
+        count = ReindexService(db, _hybrid(db)).run()
+    except OptionalFeatureUnavailable as exc:
+        typer.echo(str(exc), err=True)
+        db.close()
+        raise typer.Exit(code=2) from exc
+    typer.echo(f"indexed={count}")
+    db.close()
+
+
+@app.command("related")
+def related(
+    tweet_id: str,
+    limit: Annotated[int, typer.Option("--limit", min=1, max=200)] = 20,
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    db = _db(data_dir)
+    index = _hybrid(db)
+    try:
+        # Force dependency/model loading before returning an empty result from a missing index.
+        index.embeddings.query_embed("dependency check")
+    except OptionalFeatureUnavailable as exc:
+        typer.echo(str(exc), err=True)
+        db.close()
+        raise typer.Exit(code=2) from exc
+    for hit in SearchService(db, hybrid_index=index).related(tweet_id, limit=limit):
+        typer.echo(json.dumps(hit.model_dump(mode="json"), ensure_ascii=False))
     db.close()
 
 
