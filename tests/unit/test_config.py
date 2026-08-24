@@ -12,3 +12,15 @@ def test_environment_overrides_toml(tmp_path: Path, monkeypatch) -> None:
 
     assert settings.data_dir == tmp_path / "from-env"
     assert settings.log_level == "INFO"
+
+
+def test_official_api_credentials_are_read_from_environment_only(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("XBOOKMARK_X_API_USER_ID", "123")
+    monkeypatch.setenv("XBOOKMARK_X_API_ACCESS_TOKEN", "secret-token")
+    monkeypatch.setenv("XBOOKMARK_SOURCE_ADAPTER", "official_api")
+
+    settings = Settings.load(tmp_path / "missing.toml")
+
+    assert settings.x_api_user_id == "123"
+    assert settings.x_api_access_token == "secret-token"
+    assert settings.source_adapter == "official_api"

@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "bookmarks": [
+    {
+      "id_str": "9001",
+      "full_text": "A durable agent memory pattern https://t.co/a",
+      "created_at": "2026-08-20T12:00:00Z",
+      "bookmarked_at": "2026-08-21T01:02:03Z",
+      "user": {
+        "id_str": "42",
+        "screen_name": "memorydev",
+        "name": "Memory Dev"
+      },
+      "entities": {
+        "urls": [
+          {
+            "url": "https://t.co/a",
+            "expanded_url": "https://example.com/memory",
+            "display_url": "example.com/memory"
+          }
+        ]
+      },
+      "extended_entities": {
+        "media": [
+          {
+            "id_str": "m9001",
+            "type": "photo",
+            "media_url_https": "https://pbs.twimg.com/media/example.jpg"
+          }
+        ]
+      },
+      "folders": ["Agents"],
+      "scrollmark_only_field": {"preserve": true}
+    }
+  ]
+}
