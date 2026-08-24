@@ -584,6 +584,106 @@ class ArchiveDB:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def list_bookmark_ids(self) -> list[str]:
+        rows = self.connection.execute("SELECT tweet_id FROM bookmarks ORDER BY tweet_id").fetchall()
+        return [str(row["tweet_id"]) for row in rows]
+
+    def get_link(self, link_id: int) -> dict[str, Any] | None:
+        row = self.connection.execute("SELECT * FROM links WHERE id = ?", (link_id,)).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_media(self, media_id: str) -> dict[str, Any] | None:
+        row = self.connection.execute(
+            "SELECT * FROM media WHERE media_id = ?", (media_id,)
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_links(self, tweet_id: str | None = None) -> list[dict[str, Any]]:
+        if tweet_id is None:
+            rows = self.connection.execute("SELECT * FROM links ORDER BY id").fetchall()
+        else:
+            rows = self.connection.execute(
+                "SELECT * FROM links WHERE tweet_id = ? ORDER BY id", (tweet_id,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_media(self, tweet_id: str | None = None) -> list[dict[str, Any]]:
+        if tweet_id is None:
+            rows = self.connection.execute("SELECT * FROM media ORDER BY media_id").fetchall()
+        else:
+            rows = self.connection.execute(
+                "SELECT * FROM media WHERE tweet_id = ? ORDER BY media_id", (tweet_id,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def upsert_document(
+        self,
+        document_id: str,
+        parent_tweet_id: str,
+        kind: str,
+        text: str,
+        provenance: dict[str, Any],
+        content_hash: str,
+    ) -> None:
+        now = _utcnow()
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO documents
+                    (document_id, parent_tweet_id, kind, text, provenance_json, content_hash,
+                     dirty, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                ON CONFLICT(document_id) DO UPDATE SET
+                    text=excluded.text,
+                    provenance_json=excluded.provenance_json,
+                    content_hash=excluded.content_hash,
+                    dirty=CASE WHEN documents.content_hash != excluded.content_hash THEN 1 ELSE documents.dirty END,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    document_id, parent_tweet_id, kind, text, json.dumps(provenance, sort_keys=True),
+                    content_hash, now, now,
+                ),
+            )
+
+    def store_link_extraction(self, link_id: int, page: Any) -> None:
+        row = self.connection.execute(
+            "SELECT tweet_id FROM links WHERE id = ?", (link_id,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(link_id)
+        now = _utcnow()
+        with self.connection:
+            self.connection.execute(
+                """
+                UPDATE links SET resolved_url=?, http_status=?, content_type=?, title=?, author=?,
+                    publication_date=?, extracted_markdown=?, extracted_text=?, crawled_at=?,
+                    content_hash=? WHERE id=?
+                """,
+                (
+                    page.resolved_url, page.http_status, page.content_type, page.title, page.author,
+                    page.publication_date, page.markdown, page.text, now, page.content_hash, link_id,
+                ),
+            )
+        self.upsert_document(
+            f"linked_page:{link_id}",
+            str(row["tweet_id"]),
+            "linked_page",
+            page.text,
+            {"link_id": link_id, "resolved_url": page.resolved_url},
+            page.content_hash,
+        )
+
+    def store_media_asset(self, media_id: str, asset: Any) -> None:
+        with self.connection:
+            self.connection.execute(
+                """
+                UPDATE media SET local_relative_path=?, file_sha256=?, download_status='downloaded',
+                    error_state=NULL, updated_at=? WHERE media_id=?
+                """,
+                (asset.relative_path, asset.sha256, _utcnow(), media_id),
+            )
+
     def search_linked_content(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
         pattern = f"%{query.lower()}%"
         rows = self.connection.execute(

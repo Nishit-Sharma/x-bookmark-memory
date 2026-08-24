@@ -15,6 +15,7 @@ from xbookmark.index.reindex import ReindexService
 from xbookmark.search.service import SearchService
 from xbookmark.mcp.server import create_mcp_server
 from xbookmark.mcp.tools import BookmarkTools
+from xbookmark.enrich.coordinator import EnrichmentCoordinator
 
 app = typer.Typer(no_args_is_help=True)
 import_app = typer.Typer(no_args_is_help=True)
@@ -116,6 +117,21 @@ def related(
         raise typer.Exit(code=2) from exc
     for hit in SearchService(db, hybrid_index=index).related(tweet_id, limit=limit):
         typer.echo(json.dumps(hit.model_dump(mode="json"), ensure_ascii=False))
+    db.close()
+
+
+@app.command("enrich")
+def enrich(
+    budget: Annotated[int, typer.Option("--budget", min=0)] = 100,
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    db = _db(data_dir)
+    coordinator = EnrichmentCoordinator(db, db.path.parent)
+    queued = coordinator.enqueue_all()
+    summary = coordinator.process(budget=budget)
+    typer.echo(
+        f"queued={queued} claimed={summary.claimed} completed={summary.completed} failed={summary.failed}"
+    )
     db.close()
 
 
