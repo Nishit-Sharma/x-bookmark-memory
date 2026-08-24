@@ -19,12 +19,12 @@ dependencies = [
 search = ["lancedb>=0.17,<1", "fastembed>=0.4,<1"]
 enrich = ["trafilatura>=1.12,<3", "pillow>=10,<12", "pytesseract>=0.3,<1"]
 transcribe = ["faster-whisper>=1,<2"]
-mcp = ["mcp>=1.10,<2"]
+mcp = ["mcp>=2,<3"]
 dev = ["pytest>=8,<9", "pytest-asyncio>=0.24,<1", "ruff>=0.8,<1", "mypy>=1.13,<2", "build>=1.2,<2"]
 all = [
   "lancedb>=0.17,<1", "fastembed>=0.4,<1",
   "trafilatura>=1.12,<3", "pillow>=10,<12", "pytesseract>=0.3,<1",
-  "faster-whisper>=1,<2", "mcp>=1.10,<2"
+  "faster-whisper>=1,<2", "mcp>=2,<3"
 ]
 
 [project.scripts]

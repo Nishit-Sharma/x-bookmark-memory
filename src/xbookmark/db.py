@@ -535,6 +535,83 @@ class ArchiveDB:
             linked_domains=domains,
         )
 
+    def get_thread(self, tweet_id: str) -> list[dict[str, Any]]:
+        seed = self.connection.execute(
+            "SELECT COALESCE(conversation_id, tweet_id) AS conversation_id FROM bookmarks WHERE tweet_id = ?",
+            (tweet_id,),
+        ).fetchone()
+        if seed is None:
+            return []
+        conversation_id = str(seed["conversation_id"])
+        rows = self.connection.execute(
+            """
+            SELECT b.tweet_id, b.canonical_url, b.text, b.created_at,
+                   a.username, a.display_name
+            FROM bookmarks b
+            JOIN authors a ON a.author_id=b.author_id
+            WHERE COALESCE(b.conversation_id, b.tweet_id) = ?
+            ORDER BY COALESCE(b.created_at, b.ingested_at), b.tweet_id
+            """,
+            (conversation_id,),
+        ).fetchall()
+        return [
+            {
+                "tweet_id": str(row["tweet_id"]),
+                "canonical_url": str(row["canonical_url"]),
+                "text": str(row["text"]),
+                "created_at": row["created_at"],
+                "author": {
+                    "username": str(row["username"]),
+                    "display_name": str(row["display_name"]),
+                },
+            }
+            for row in rows
+        ]
+
+    def search_authors(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+        pattern = f"%{query.lower()}%"
+        rows = self.connection.execute(
+            """
+            SELECT author_id, username, display_name, bio, profile_url, avatar_url
+            FROM authors
+            WHERE LOWER(username) LIKE ?
+               OR LOWER(display_name) LIKE ?
+               OR LOWER(COALESCE(bio, '')) LIKE ?
+            ORDER BY username
+            LIMIT ?
+            """,
+            (pattern, pattern, pattern, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def search_linked_content(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+        pattern = f"%{query.lower()}%"
+        rows = self.connection.execute(
+            """
+            SELECT d.document_id, d.parent_tweet_id, d.kind, d.text,
+                   b.canonical_url, a.username
+            FROM documents d
+            JOIN bookmarks b ON b.tweet_id=d.parent_tweet_id
+            JOIN authors a ON a.author_id=b.author_id
+            WHERE d.kind = 'linked_page' AND LOWER(d.text) LIKE ?
+            ORDER BY d.updated_at DESC
+            LIMIT ?
+            """,
+            (pattern, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_media_text(self, media_id: str) -> dict[str, Any] | None:
+        row = self.connection.execute(
+            """
+            SELECT media_id, tweet_id, media_type, source_url, local_relative_path,
+                   ocr_text, vision_description, transcript, error_state
+            FROM media WHERE media_id = ?
+            """,
+            (media_id,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
     def iter_documents(self, *, dirty_only: bool = False) -> Iterator[DocumentRecord]:
         sql = "SELECT * FROM documents"
         if dirty_only:

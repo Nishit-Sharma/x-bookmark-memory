@@ -13,6 +13,8 @@ from xbookmark.index.embeddings import FastEmbedProvider, OptionalFeatureUnavail
 from xbookmark.index.hybrid import LanceHybridIndex
 from xbookmark.index.reindex import ReindexService
 from xbookmark.search.service import SearchService
+from xbookmark.mcp.server import create_mcp_server
+from xbookmark.mcp.tools import BookmarkTools
 
 app = typer.Typer(no_args_is_help=True)
 import_app = typer.Typer(no_args_is_help=True)
@@ -115,6 +117,33 @@ def related(
     for hit in SearchService(db, hybrid_index=index).related(tweet_id, limit=limit):
         typer.echo(json.dumps(hit.model_dump(mode="json"), ensure_ascii=False))
     db.close()
+
+
+@app.command("mcp")
+def mcp_server(
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    db = _db(data_dir)
+    try:
+        server = create_mcp_server(BookmarkTools(db, hybrid_index=_hybrid(db)))
+    except OptionalFeatureUnavailable as exc:
+        # MCP itself is optional. A missing semantic index does not prevent MCP startup,
+        # but a missing MCP SDK does.
+        if exc.feature != "MCP server":
+            try:
+                server = create_mcp_server(BookmarkTools(db))
+            except OptionalFeatureUnavailable as mcp_exc:
+                typer.echo(str(mcp_exc), err=True)
+                db.close()
+                raise typer.Exit(code=2) from mcp_exc
+        else:
+            typer.echo(str(exc), err=True)
+            db.close()
+            raise typer.Exit(code=2) from exc
+    try:
+        server.run()
+    finally:
+        db.close()
 
 
 if __name__ == "__main__":
