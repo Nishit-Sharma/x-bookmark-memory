@@ -480,6 +480,61 @@ class ArchiveDB:
             )
         return output
 
+
+    def search_result_for_tweet(
+        self,
+        tweet_id: str,
+        *,
+        matched_document_kind: str = "tweet",
+        snippet: str | None = None,
+        fused_score: float | None = None,
+        keyword_rank: int | None = None,
+        dense_rank: int | None = None,
+    ) -> SearchResult | None:
+        row = self.connection.execute(
+            """
+            SELECT b.tweet_id, b.canonical_url, b.text, b.first_bookmarked_at,
+                   a.username, a.display_name,
+                   (SELECT COUNT(*) FROM media m WHERE m.tweet_id=b.tweet_id) AS media_count
+            FROM bookmarks b
+            JOIN authors a ON a.author_id=b.author_id
+            WHERE b.tweet_id = ? AND b.is_deleted_upstream = 0
+            """,
+            (tweet_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        link_rows = self.connection.execute(
+            "SELECT original_url FROM links WHERE tweet_id = ?", (tweet_id,)
+        ).fetchall()
+        domains = tuple(
+            dict.fromkeys(
+                host
+                for item in link_rows
+                if (host := urlparse(str(item["original_url"])).hostname) is not None
+            )
+        )
+        saved = (
+            datetime.fromisoformat(row["first_bookmarked_at"])
+            if row["first_bookmarked_at"]
+            else None
+        )
+        return SearchResult(
+            tweet_id=str(row["tweet_id"]),
+            canonical_url=str(row["canonical_url"]),
+            text=str(row["text"]),
+            author_username=str(row["username"]),
+            author_display_name=str(row["display_name"]),
+            saved_at=saved,
+            matched_document_kind=matched_document_kind,
+            snippet=snippet if snippet is not None else str(row["text"]),
+            fused_score=fused_score,
+            keyword_rank=keyword_rank,
+            dense_rank=dense_rank,
+            media_count=int(row["media_count"]),
+            linked_domains=domains,
+        )
+
     def iter_documents(self, *, dirty_only: bool = False) -> Iterator[DocumentRecord]:
         sql = "SELECT * FROM documents"
         if dirty_only:

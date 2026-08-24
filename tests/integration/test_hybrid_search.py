@@ -1,0 +1,70 @@
+from pathlib import Path
+
+from xbookmark.db import ArchiveDB
+from xbookmark.index.hybrid import HybridSearchBackend
+from xbookmark.ingest.xarchive import XArchiveSource
+from xbookmark.models import IndexHit, SearchQuery
+from xbookmark.search.service import SearchService
+
+
+class SemanticFixtureIndex(HybridSearchBackend):
+    def search(self, query: SearchQuery, limit: int) -> list[IndexHit]:
+        if "long term context" in query.text.lower():
+            return [
+                IndexHit(
+                    document_id="tweet:1001",
+                    parent_tweet_id="1001",
+                    kind="tweet",
+                    text="Persistent memory for coding agents works better when the retrieval layer keeps provenance.",
+                    dense_rank=1,
+                    fused_score=0.9,
+                )
+            ][:limit]
+        return []
+
+
+def test_search_service_hydrates_semantic_result_without_exact_keywords(
+    tmp_path: Path, fixture_dir: Path
+) -> None:
+    db = ArchiveDB.open(tmp_path / "archive.sqlite3")
+    for bookmark in XArchiveSource(fixture_dir / "xarchive.json").iter_bookmarks(None):
+        db.upsert_source_bookmark(bookmark)
+
+    results = SearchService(db, hybrid_index=SemanticFixtureIndex()).search(
+        "long term context for autonomous software", limit=5
+    )
+
+    assert results[0].tweet_id == "1001"
+    assert results[0].dense_rank == 1
+    assert results[0].matched_document_kind == "tweet"
+
+class RelatedFixtureIndex(HybridSearchBackend):
+    def search(self, query: SearchQuery, limit: int) -> list[IndexHit]:
+        return [
+            IndexHit(
+                document_id="tweet:1001",
+                parent_tweet_id="1001",
+                kind="tweet",
+                text="source",
+                dense_rank=1,
+                fused_score=0.9,
+            ),
+            IndexHit(
+                document_id="tweet:1003",
+                parent_tweet_id="1003",
+                kind="tweet",
+                text="SQLite local knowledge tools",
+                dense_rank=2,
+                fused_score=0.8,
+            ),
+        ][:limit]
+
+
+def test_related_excludes_source_tweet(tmp_path: Path, fixture_dir: Path) -> None:
+    db = ArchiveDB.open(tmp_path / "archive.sqlite3")
+    for bookmark in XArchiveSource(fixture_dir / "xarchive.json").iter_bookmarks(None):
+        db.upsert_source_bookmark(bookmark)
+
+    results = SearchService(db, hybrid_index=RelatedFixtureIndex()).related("1001", limit=5)
+
+    assert [result.tweet_id for result in results] == ["1003"]
