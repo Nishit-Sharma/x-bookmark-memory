@@ -68,3 +68,38 @@ def test_related_excludes_source_tweet(tmp_path: Path, fixture_dir: Path) -> Non
     results = SearchService(db, hybrid_index=RelatedFixtureIndex()).related("1001", limit=5)
 
     assert [result.tweet_id for result in results] == ["1003"]
+
+
+class MixedKindFixtureIndex(HybridSearchBackend):
+    def search(self, query: SearchQuery, limit: int) -> list[IndexHit]:
+        return [
+            IndexHit(
+                document_id="linked_page:1",
+                parent_tweet_id="1003",
+                kind="linked_page",
+                text="memory in a linked page",
+                keyword_rank=1,
+                fused_score=0.8,
+            ),
+            IndexHit(
+                document_id="tweet:1001",
+                parent_tweet_id="1001",
+                kind="tweet",
+                text="memory in tweet",
+                keyword_rank=2,
+                fused_score=0.7,
+            ),
+        ][:limit]
+
+
+def test_hybrid_kind_filter_applies_to_document_hits(tmp_path: Path, fixture_dir: Path) -> None:
+    db = ArchiveDB.open(tmp_path / "archive.sqlite3")
+    for bookmark in XArchiveSource(fixture_dir / "xarchive.json").iter_bookmarks(None):
+        db.upsert_source_bookmark(bookmark)
+
+    results = SearchService(db, hybrid_index=MixedKindFixtureIndex()).search(
+        "memory kind:linked_page", limit=5
+    )
+
+    assert [result.tweet_id for result in results] == ["1003"]
+    assert results[0].matched_document_kind == "linked_page"

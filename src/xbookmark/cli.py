@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Annotated
 
@@ -140,7 +141,9 @@ def search(
     data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
 ) -> None:
     db = _db(data_dir)
-    for hit in SearchService(db).search(query, limit=limit):
+    for hit in SearchService(db, hybrid_index=_hybrid_if_available(db)).search(
+        query, limit=limit
+    ):
         typer.echo(json.dumps(hit.model_dump(mode="json"), ensure_ascii=False))
     db.close()
 
@@ -162,6 +165,12 @@ def show(
 def _hybrid(db: ArchiveDB) -> LanceHybridIndex:
     settings = Settings.load()
     return LanceHybridIndex(db.path.parent / "lancedb", FastEmbedProvider(settings.embedding_model))
+
+
+def _hybrid_if_available(db: ArchiveDB) -> LanceHybridIndex | None:
+    if find_spec("lancedb") is None or find_spec("fastembed") is None:
+        return None
+    return _hybrid(db)
 
 
 @app.command("reindex")
@@ -288,7 +297,7 @@ def mcp_server(
 ) -> None:
     db = _db(data_dir)
     try:
-        server = create_mcp_server(BookmarkTools(db, hybrid_index=_hybrid(db)))
+        server = create_mcp_server(BookmarkTools(db, hybrid_index=_hybrid_if_available(db)))
     except OptionalFeatureUnavailable as exc:
         # MCP itself is optional. A missing semantic index does not prevent MCP startup,
         # but a missing MCP SDK does.

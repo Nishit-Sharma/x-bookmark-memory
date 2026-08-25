@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import replace
-
 from xbookmark.db import ArchiveDB
 from xbookmark.index.fts import exact_search
 from xbookmark.index.hybrid import HybridSearchBackend
@@ -14,8 +12,12 @@ class SearchService:
         self.db = db
         self.hybrid_index = hybrid_index
 
-    def search(self, query: str, limit: int = 20) -> list[SearchResult]:
+    def search(
+        self, query: str, limit: int = 20, *, include_children: bool = True
+    ) -> list[SearchResult]:
         parsed = parse_query(query)
+        if not include_children:
+            parsed = parsed.model_copy(update={"kind": "tweet"})
         if self.hybrid_index is None or not parsed.text:
             return exact_search(self.db, parsed, limit=limit)
 
@@ -32,7 +34,6 @@ class SearchService:
                 parsed.folder,
                 parsed.has_media,
                 parsed.has_link,
-                parsed.kind,
                 parsed.after,
                 parsed.before,
             )
@@ -44,7 +45,7 @@ class SearchService:
                 folder=parsed.folder,
                 has_media=parsed.has_media,
                 has_link=parsed.has_link,
-                kind=parsed.kind,
+                kind=None,
                 after=parsed.after,
                 before=parsed.before,
             )
@@ -55,6 +56,8 @@ class SearchService:
         output: list[SearchResult] = []
         seen: set[str] = set()
         for hit in hits:
+            if parsed.kind is not None and hit.kind != parsed.kind:
+                continue
             tweet_id = hit.parent_tweet_id
             if not tweet_id or tweet_id in seen:
                 continue

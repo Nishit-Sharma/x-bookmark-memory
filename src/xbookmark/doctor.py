@@ -5,7 +5,6 @@ import shutil
 import sqlite3
 import tempfile
 from collections.abc import Callable
-from pathlib import Path
 
 from xbookmark.config import Settings
 from xbookmark.models import CheckResult

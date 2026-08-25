@@ -59,3 +59,22 @@ def test_mcp_cli_explains_missing_dependency(tmp_path: Path, fixture_dir: Path) 
 
     assert result.exit_code == 2
     assert "MCP server is unavailable" in result.output
+
+
+def test_search_bookmarks_can_exclude_child_documents(tmp_path: Path, fixture_dir: Path) -> None:
+    db = _seed(tmp_path, fixture_dir)
+    db.upsert_document(
+        document_id="ocr:m1",
+        parent_tweet_id="1001",
+        kind="ocr",
+        text="zebracipher only appears in the image",
+        provenance={"source": "test"},
+        content_hash="ocr-hash",
+    )
+    tools = BookmarkTools(db)
+
+    with_children = tools.search_bookmarks("zebracipher", include_children=True)
+    without_children = tools.search_bookmarks("zebracipher", include_children=False)
+
+    assert [item["tweet_id"] for item in with_children] == ["1001"]
+    assert without_children == []

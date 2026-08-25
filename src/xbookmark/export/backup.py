@@ -59,6 +59,15 @@ def _redact_config(text: str) -> str:
     return "\n".join(output) + ("\n" if text.endswith("\n") else "")
 
 
+def _assert_no_symlinks(path: Path) -> None:
+    if path.is_symlink():
+        raise ValueError(f"backup source contains symlink: {path}")
+    if path.is_dir():
+        for child in path.rglob("*"):
+            if child.is_symlink():
+                raise ValueError(f"backup source contains symlink: {child}")
+
+
 def _copy_database(source: Path, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     wal = source.with_name(source.name + "-wal")
@@ -76,12 +85,15 @@ def _copy_database(source: Path, destination: Path) -> None:
 
 def _stage_backup(paths: ArchivePaths, staging: Path, *, include_secrets: bool) -> None:
     if paths.database.exists():
+        _assert_no_symlinks(paths.database)
         _copy_database(paths.database, staging / "archive.sqlite3")
     for name in ("media", "lancedb", "pages"):
         source = paths.data_dir / name
         if source.exists():
+            _assert_no_symlinks(source)
             shutil.copytree(source, staging / name, symlinks=False)
     if paths.config_path.exists():
+        _assert_no_symlinks(paths.config_path)
         target = staging / "config" / "config.toml"
         target.parent.mkdir(parents=True, exist_ok=True)
         text = paths.config_path.read_text(encoding="utf-8")

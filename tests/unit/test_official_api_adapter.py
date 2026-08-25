@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import httpx
 
 from xbookmark.ingest.official_api import OfficialXAPISource

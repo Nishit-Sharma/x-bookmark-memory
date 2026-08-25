@@ -9,6 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from platformdirs import user_data_dir
+
 from xbookmark.models import SourceAuthor, SourceBookmark, SourceCursor, SourceLink, SourceMedia
 
 
@@ -48,20 +50,31 @@ def _load_records(path: Path) -> tuple[list[dict[str, Any]], str]:
     return [row for row in rows if isinstance(row, dict)], digest
 
 
-def normalize_tweetxvault_record(record: dict[str, Any]) -> SourceBookmark:
+def normalize_tweetxvault_record(
+    record: dict[str, Any], *, media_base_dir: Path | None = None
+) -> SourceBookmark:
     tweet_id = _string(record.get("tweet_id") or record.get("id") or record.get("id_str"))
     if not tweet_id:
         raise ValueError("tweetxvault record is missing tweet_id")
-    username = _string(record.get("author_username")) or "unknown"
+    author_raw = record.get("author") if isinstance(record.get("author"), dict) else {}
+    username = _string(record.get("author_username") or author_raw.get("username")) or "unknown"
     author = SourceAuthor(
-        author_id=_string(record.get("author_id")) or "unknown",
+        author_id=_string(record.get("author_id") or author_raw.get("id")) or "unknown",
         username=username.lstrip("@"),
-        display_name=_string(record.get("author_display_name")) or username,
+        display_name=_string(record.get("author_display_name") or author_raw.get("display_name") or author_raw.get("name")) or username,
+        bio=_string(author_raw.get("bio") or author_raw.get("description")),
+        profile_url=_string(author_raw.get("profile_url") or author_raw.get("url")),
+        avatar_url=_string(author_raw.get("avatar_url") or author_raw.get("profile_image_url")),
     )
 
     media_rows: list[SourceMedia] = []
-    raw_media = record.get("media")
-    if isinstance(raw_media, list):
+    raw_media: list[dict[str, Any]] = []
+    if isinstance(record.get("media"), list):
+        raw_media.extend(item for item in record["media"] if isinstance(item, dict))
+    article = record.get("article") if isinstance(record.get("article"), dict) else {}
+    if isinstance(article.get("media"), list):
+        raw_media.extend(item for item in article["media"] if isinstance(item, dict))
+    if raw_media:
         for index, item in enumerate(raw_media):
             if not isinstance(item, dict):
                 continue
@@ -73,9 +86,16 @@ def normalize_tweetxvault_record(record: dict[str, Any]) -> SourceBookmark:
             )
             if not source_url:
                 continue
-            local_path = _string(item.get("local_path"))
-            if local_path and not Path(local_path).expanduser().is_file():
-                local_path = None
+            download = item.get("download") if isinstance(item.get("download"), dict) else {}
+            local_path = _string(item.get("local_path") or download.get("local_path"))
+            if local_path:
+                candidate = Path(local_path).expanduser()
+                if not candidate.is_absolute() and media_base_dir is not None:
+                    candidate = media_base_dir / candidate
+                if not candidate.is_absolute() or not candidate.is_file():
+                    local_path = None
+                else:
+                    local_path = str(candidate)
             duration_ms = item.get("duration_millis")
             duration_seconds = (
                 float(duration_ms) / 1000.0
@@ -90,7 +110,7 @@ def normalize_tweetxvault_record(record: dict[str, Any]) -> SourceBookmark:
                     or f"{tweet_id}:{index}",
                     media_type=_string(item.get("media_type") or item.get("type")) or "unknown",
                     source_url=source_url,
-                    mime_type=_string(item.get("content_type") or item.get("mime_type")),
+                    mime_type=_string(item.get("content_type") or item.get("mime_type") or download.get("content_type")),
                     width=int(item["width"]) if item.get("width") is not None else None,
                     height=int(item["height"]) if item.get("height") is not None else None,
                     duration_seconds=duration_seconds,
@@ -120,14 +140,15 @@ def normalize_tweetxvault_record(record: dict[str, Any]) -> SourceBookmark:
     canonical_url = _string(record.get("canonical_url"))
     if not canonical_url:
         canonical_url = f"https://x.com/{author.username}/status/{tweet_id}"
-    collection = _string(record.get("collection_type"))
+    collection_raw = record.get("collection") if isinstance(record.get("collection"), dict) else {}
+    collection = _string(record.get("collection_type") or collection_raw.get("type"))
     collections = (collection,) if collection else ("bookmarks",)
     return SourceBookmark(
         tweet_id=tweet_id,
         canonical_url=canonical_url,
         text=_string(record.get("text") or record.get("note_tweet_text")) or "",
         created_at=_datetime(record.get("created_at")),
-        bookmarked_at=_datetime(record.get("added_at") or record.get("bookmarked_at")),
+        bookmarked_at=_datetime(record.get("added_at") or record.get("bookmarked_at") or collection_raw.get("added_at")),
         language=_string(record.get("lang")),
         conversation_id=_string(record.get("conversation_id")),
         in_reply_to_tweet_id=_string(record.get("in_reply_to_tweet_id")),
@@ -145,16 +166,29 @@ def normalize_tweetxvault_record(record: dict[str, Any]) -> SourceBookmark:
 class TweetxvaultSource:
     name = "tweetxvault"
 
-    def __init__(self, *, export_path: Path | None = None, executable: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        export_path: Path | None = None,
+        executable: str | None = None,
+        media_base_dir: Path | None = None,
+    ) -> None:
         if export_path is None and not executable:
             raise ValueError("tweetxvault source requires export_path or executable")
         self.export_path = export_path
         self.executable = executable
+        self.media_base_dir = media_base_dir or Path(user_data_dir("tweetxvault"))
         self._checkpoint: SourceCursor | None = None
 
     def _export(self) -> tuple[Path, bool]:
         if self.export_path is not None:
             return self.export_path.expanduser(), False
+        subprocess.run(
+            [str(self.executable), "sync", "bookmarks"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
         fd, temp_name = tempfile.mkstemp(prefix="xbookmark-tweetxvault-", suffix=".json")
         Path(temp_name).unlink(missing_ok=True)
         import os
@@ -185,7 +219,7 @@ class TweetxvaultSource:
                 self._checkpoint = cursor
                 return
             for row in rows:
-                yield normalize_tweetxvault_record(row)
+                yield normalize_tweetxvault_record(row, media_base_dir=self.media_base_dir)
             self._checkpoint = SourceCursor(value=digest)
         finally:
             if temporary:

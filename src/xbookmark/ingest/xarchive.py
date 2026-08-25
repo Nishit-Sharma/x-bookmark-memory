@@ -5,7 +5,6 @@ from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from xbookmark.models import (
     SourceAuthor,
@@ -71,6 +70,37 @@ def _links(record: dict[str, Any]) -> tuple[SourceLink, ...]:
     return tuple(output)
 
 
+def _media_asset(item: dict[str, Any]) -> tuple[str | None, str | None, float | None]:
+    media_type = _string(item.get("type")) or "unknown"
+    video_info = item.get("video_info") if isinstance(item.get("video_info"), dict) else {}
+    variants = video_info.get("variants") if isinstance(video_info.get("variants"), list) else []
+    if media_type in {"video", "animated_gif"}:
+        mp4 = [
+            variant
+            for variant in variants
+            if isinstance(variant, dict)
+            and variant.get("url")
+            and str(variant.get("content_type", "")).lower() == "video/mp4"
+        ]
+        if mp4:
+            best = max(mp4, key=lambda variant: int(variant.get("bitrate") or 0))
+            duration_ms = video_info.get("duration_millis")
+            duration = float(duration_ms) / 1000.0 if duration_ms is not None else None
+            return str(best["url"]), "video/mp4", duration
+    url = _string(
+        item.get("media_url_https")
+        or item.get("media_url")
+        or item.get("url")
+        or item.get("source_url")
+    )
+    duration = (
+        float(item["duration_seconds"])
+        if item.get("duration_seconds") is not None
+        else None
+    )
+    return url, _string(item.get("mime_type")), duration
+
+
 def _media(record: dict[str, Any]) -> tuple[SourceMedia, ...]:
     raw_items: list[dict[str, Any]] = []
     for key in ("media",):
@@ -84,12 +114,7 @@ def _media(record: dict[str, Any]) -> tuple[SourceMedia, ...]:
     output: list[SourceMedia] = []
     seen: set[str] = set()
     for index, item in enumerate(raw_items):
-        url = _string(
-            item.get("media_url_https")
-            or item.get("media_url")
-            or item.get("url")
-            or item.get("source_url")
-        )
+        url, mime_type, duration_seconds = _media_asset(item)
         if not url:
             continue
         media_id = _string(item.get("id_str") or item.get("id") or item.get("media_key"))
@@ -104,12 +129,10 @@ def _media(record: dict[str, Any]) -> tuple[SourceMedia, ...]:
                 media_id=media_id or f"media-{index}",
                 media_type=_string(item.get("type")) or "unknown",
                 source_url=url,
-                mime_type=_string(item.get("mime_type")),
+                mime_type=mime_type,
                 width=int(sizes["width"]) if sizes.get("width") is not None else None,
                 height=int(sizes["height"]) if sizes.get("height") is not None else None,
-                duration_seconds=float(item["duration_seconds"])
-                if item.get("duration_seconds") is not None
-                else None,
+                duration_seconds=duration_seconds,
                 local_source_path=_string(item.get("local_path")),
             )
         )

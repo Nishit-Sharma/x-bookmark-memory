@@ -165,6 +165,34 @@ class ArchiveDB:
             CREATE INDEX IF NOT EXISTS idx_media_tweet ON media(tweet_id);
             """
         )
+        try:
+            self.connection.executescript(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts
+                USING fts5(document_id UNINDEXED, parent_tweet_id UNINDEXED, kind UNINDEXED, text);
+                CREATE TRIGGER IF NOT EXISTS documents_fts_insert AFTER INSERT ON documents BEGIN
+                    INSERT INTO documents_fts(document_id, parent_tweet_id, kind, text)
+                    VALUES (new.document_id, new.parent_tweet_id, new.kind, new.text);
+                END;
+                CREATE TRIGGER IF NOT EXISTS documents_fts_delete AFTER DELETE ON documents BEGIN
+                    DELETE FROM documents_fts WHERE document_id = old.document_id;
+                END;
+                CREATE TRIGGER IF NOT EXISTS documents_fts_update AFTER UPDATE ON documents BEGIN
+                    DELETE FROM documents_fts WHERE document_id = old.document_id;
+                    INSERT INTO documents_fts(document_id, parent_tweet_id, kind, text)
+                    VALUES (new.document_id, new.parent_tweet_id, new.kind, new.text);
+                END;
+                INSERT INTO documents_fts(document_id, parent_tweet_id, kind, text)
+                SELECT d.document_id, d.parent_tweet_id, d.kind, d.text
+                FROM documents d
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM documents_fts f WHERE f.document_id = d.document_id
+                );
+                """
+            )
+        except sqlite3.OperationalError:
+            # Some custom SQLite builds omit FTS5. Exact search falls back to LIKE.
+            pass
         self.connection.commit()
 
     def close(self) -> None:
@@ -344,6 +372,8 @@ class ArchiveDB:
                      content_hash, dirty, created_at, updated_at)
                 VALUES (?, ?, 'tweet', ?, ?, ?, 1, ?, ?)
                 ON CONFLICT(document_id) DO UPDATE SET
+                    parent_tweet_id=excluded.parent_tweet_id,
+                    kind=excluded.kind,
                     text=excluded.text,
                     provenance_json=excluded.provenance_json,
                     content_hash=excluded.content_hash,
@@ -360,6 +390,32 @@ class ArchiveDB:
                     now,
                 ),
             )
+            article = bookmark.raw_payload.get("article")
+            if isinstance(article, dict):
+                article_parts = [
+                    str(article.get(key)).strip()
+                    for key in ("title", "summary_text", "content_text")
+                    if article.get(key) and str(article.get(key)).strip()
+                ]
+                if article_parts:
+                    article_text = "\n\n".join(article_parts)
+                    article_hash = canonical_json_hash(
+                        {"kind": "x_article", "tweet_id": bookmark.tweet_id, "text": article_text}
+                    )
+                    self.upsert_document(
+                        document_id=f"x_article:{bookmark.tweet_id}",
+                        parent_tweet_id=bookmark.tweet_id,
+                        kind="x_article",
+                        text=article_text,
+                        provenance={
+                            "source": bookmark.source_adapter,
+                            "raw_record_id": raw_record_id,
+                            "article_id": article.get("article_id"),
+                            "canonical_url": article.get("canonical_url"),
+                        },
+                        content_hash=article_hash,
+                        commit=False,
+                    )
         return UpsertResult(inserted=existing is None, updated=existing is not None, raw_record_id=raw_record_id)
 
 
@@ -438,13 +494,10 @@ class ArchiveDB:
         }
 
     def search(self, query: SearchQuery, limit: int = 20) -> list[SearchResult]:
+        if query.text.strip():
+            return self._search_documents(query, limit=limit)
         clauses = ["b.is_deleted_upstream = 0"]
         params: list[Any] = []
-        if query.text:
-            terms = [term.lower() for term in query.text.split() if term]
-            for term in terms:
-                clauses.append("LOWER(b.text) LIKE ?")
-                params.append(f"%{term}%")
         if query.from_username:
             clauses.append("LOWER(a.username) = LOWER(?)")
             params.append(query.from_username)
@@ -509,6 +562,99 @@ class ArchiveDB:
                     linked_domains=domains,
                 )
             )
+        return output
+
+
+    def _search_documents(self, query: SearchQuery, limit: int) -> list[SearchResult]:
+        metadata_clauses = ["b.is_deleted_upstream = 0"]
+        params: list[Any] = []
+        if query.from_username:
+            metadata_clauses.append("LOWER(a.username) = LOWER(?)")
+            params.append(query.from_username)
+        if query.folder:
+            metadata_clauses.append(
+                "EXISTS (SELECT 1 FROM bookmark_collections c "
+                "WHERE c.tweet_id=b.tweet_id AND LOWER(c.name)=LOWER(?))"
+            )
+            params.append(query.folder)
+        if query.has_media:
+            metadata_clauses.append("EXISTS (SELECT 1 FROM media m WHERE m.tweet_id=b.tweet_id)")
+        if query.has_link:
+            metadata_clauses.append("EXISTS (SELECT 1 FROM links l WHERE l.tweet_id=b.tweet_id)")
+        if query.domain:
+            metadata_clauses.append(
+                "EXISTS (SELECT 1 FROM links l WHERE l.tweet_id=b.tweet_id "
+                "AND LOWER(l.original_url) LIKE ?)"
+            )
+            params.append(f"%://{query.domain.lower()}%")
+        if query.kind:
+            metadata_clauses.append("f.kind = ?")
+            params.append(query.kind)
+        if query.after:
+            metadata_clauses.append("DATE(COALESCE(b.first_bookmarked_at, b.created_at)) > DATE(?)")
+            params.append(query.after.isoformat())
+        if query.before:
+            metadata_clauses.append("DATE(COALESCE(b.first_bookmarked_at, b.created_at)) < DATE(?)")
+            params.append(query.before.isoformat())
+
+        terms = [term for term in query.text.split() if term]
+        fts_query = " AND ".join('"' + term.replace('"', '""') + '"' for term in terms)
+        query_params: list[Any] = [fts_query, *params, max(limit * 8, 50)]
+        try:
+            rows = self.connection.execute(
+                f"""
+                SELECT f.document_id, f.parent_tweet_id, f.kind, f.text,
+                       snippet(documents_fts, 3, '', '', '…', 28) AS snippet,
+                       bm25(documents_fts) AS score
+                FROM documents_fts f
+                JOIN bookmarks b ON b.tweet_id=f.parent_tweet_id
+                JOIN authors a ON a.author_id=b.author_id
+                WHERE documents_fts MATCH ? AND {' AND '.join(metadata_clauses)}
+                ORDER BY score, f.document_id
+                LIMIT ?
+                """,
+                query_params,
+            ).fetchall()
+        except sqlite3.OperationalError:
+            fallback_clauses = list(metadata_clauses)
+            fallback_clauses = [clause.replace("f.kind", "d.kind") for clause in fallback_clauses]
+            fallback_params = list(params)
+            for term in terms:
+                fallback_clauses.append("LOWER(d.text) LIKE ?")
+                fallback_params.append(f"%{term.lower()}%")
+            fallback_params.append(max(limit * 8, 50))
+            rows = self.connection.execute(
+                f"""
+                SELECT d.document_id, d.parent_tweet_id, d.kind, d.text, d.text AS snippet,
+                       0.0 AS score
+                FROM documents d
+                JOIN bookmarks b ON b.tweet_id=d.parent_tweet_id
+                JOIN authors a ON a.author_id=b.author_id
+                WHERE {' AND '.join(fallback_clauses)}
+                ORDER BY d.updated_at DESC
+                LIMIT ?
+                """,
+                fallback_params,
+            ).fetchall()
+
+        output: list[SearchResult] = []
+        seen: set[str] = set()
+        for row in rows:
+            tweet_id = str(row["parent_tweet_id"])
+            if tweet_id in seen:
+                continue
+            hydrated = self.search_result_for_tweet(
+                tweet_id,
+                matched_document_kind=str(row["kind"]),
+                snippet=str(row["snippet"] or row["text"]),
+                keyword_rank=len(output) + 1,
+            )
+            if hydrated is None:
+                continue
+            seen.add(tweet_id)
+            output.append(hydrated)
+            if len(output) >= limit:
+                break
         return output
 
 
@@ -655,9 +801,12 @@ class ArchiveDB:
         text: str,
         provenance: dict[str, Any],
         content_hash: str,
+        *,
+        commit: bool = True,
     ) -> None:
         now = _utcnow()
-        with self.connection:
+        transaction = self.connection if commit else nullcontext()
+        with transaction:
             self.connection.execute(
                 """
                 INSERT INTO documents
