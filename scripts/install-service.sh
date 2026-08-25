@@ -1,10 +1,26 @@
 #!/bin/sh
 set -eu
 
-XBOOKMARK_BIN=${XBOOKMARK_BIN:-$(command -v xbookmark || true)}
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+
+XBOOKMARK_BIN=${XBOOKMARK_BIN:-}
+if [ -z "$XBOOKMARK_BIN" ] && [ -x "$ROOT/.venv/bin/xbookmark" ]; then
+  XBOOKMARK_BIN="$ROOT/.venv/bin/xbookmark"
+fi
 if [ -z "$XBOOKMARK_BIN" ]; then
-  echo "xbookmark is not on PATH. Set XBOOKMARK_BIN=/absolute/path/to/xbookmark." >&2
+  XBOOKMARK_BIN=$(command -v xbookmark || true)
+fi
+if [ -z "$XBOOKMARK_BIN" ]; then
+  echo "xbookmark is not on PATH and $ROOT/.venv/bin/xbookmark was not found. Set XBOOKMARK_BIN=/absolute/path/to/xbookmark." >&2
   exit 2
+fi
+
+TWEETXVAULT_BIN=${XBOOKMARK_TWEETXVAULT_EXECUTABLE:-}
+if [ -z "$TWEETXVAULT_BIN" ] && [ -x "$ROOT/.venv/bin/tweetxvault" ]; then
+  TWEETXVAULT_BIN="$ROOT/.venv/bin/tweetxvault"
+fi
+if [ -z "$TWEETXVAULT_BIN" ]; then
+  TWEETXVAULT_BIN=$(command -v tweetxvault || true)
 fi
 
 OS=$(uname -s)
@@ -18,6 +34,7 @@ Description=Sync X bookmark memory
 
 [Service]
 Type=oneshot
+Environment="XBOOKMARK_TWEETXVAULT_EXECUTABLE=$TWEETXVAULT_BIN"
 ExecStart=$XBOOKMARK_BIN sync --enrich-budget 100
 SERVICE
     cat > "$DIR/xbookmark-sync.timer" <<'TIMER'
@@ -45,6 +62,10 @@ TIMER
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.xbookmark.sync</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>XBOOKMARK_TWEETXVAULT_EXECUTABLE</key><string>$TWEETXVAULT_BIN</string>
+  </dict>
   <key>ProgramArguments</key>
   <array>
     <string>$XBOOKMARK_BIN</string>
