@@ -1,0 +1,23 @@
+[
+  {
+    "tweet_id": "900",
+    "text": "article attached",
+    "created_at": "Sat Mar 14 00:00:00 +0000 2026",
+    "author": {
+      "id": "9",
+      "username": "writer",
+      "display_name": "Writer"
+    },
+    "collection": {
+      "type": "bookmark",
+      "added_at": "2026-08-23T10:00:00Z"
+    },
+    "article": {
+      "article_id": "article-900",
+      "title": "Agent memory",
+      "summary_text": "A design note",
+      "content_text": "Checkpoint compaction preserves episodic recall across restarts.",
+      "canonical_url": "https://x.com/i/article/900"
+    }
+  }
+]

@@ -8,7 +8,7 @@ Use the default `tweetxvault` adapter:
 xbookmark sync --enrich-budget 100
 ```
 
-`tweetxvault` owns X session authentication. X Bookmark Memory invokes its documented JSON export command and does not copy browser cookies into its database.
+`tweetxvault` owns X session authentication. X Bookmark Memory runs `tweetxvault sync bookmarks` before its documented JSON export command and does not copy browser cookies into its database.
 
 To use the official X API instead, set `XBOOKMARK_SOURCE_ADAPTER=official_api`, `XBOOKMARK_X_API_USER_ID`, and `XBOOKMARK_X_API_ACCESS_TOKEN`. The token needs `bookmark.read`, `tweet.read`, and `users.read` scopes.
 

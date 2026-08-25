@@ -58,3 +58,19 @@ def test_restore_rejects_path_traversal_before_writing_destination(tmp_path: Pat
 
     assert not (tmp_path / "escape").exists()
     assert not destination.exists()
+
+
+def test_backup_rejects_symlinks_inside_archive_data(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("private external bytes", encoding="utf-8")
+    media = source / "media"
+    media.mkdir()
+    (media / "escape.txt").symlink_to(outside)
+    paths = ArchivePaths(data_dir=source, config_path=tmp_path / "missing-config.toml")
+
+    with pytest.raises(ValueError, match="symlink"):
+        create_backup(paths, tmp_path / "backup.tar.gz")
+
+    assert not (tmp_path / "backup.tar.gz").exists()

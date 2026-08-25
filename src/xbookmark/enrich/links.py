@@ -7,7 +7,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from html import unescape
 from html.parser import HTMLParser
-from typing import Any
 from urllib.parse import urljoin, urlparse
 
 import httpx

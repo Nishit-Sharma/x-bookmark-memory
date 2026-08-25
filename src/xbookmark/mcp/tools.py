@@ -15,8 +15,12 @@ class BookmarkTools:
     def search_bookmarks(
         self, query: str, limit: int = 20, include_children: bool = True
     ) -> list[dict[str, Any]]:
-        del include_children
-        return [result.model_dump(mode="json") for result in self.search.search(query, limit=limit)]
+        return [
+            result.model_dump(mode="json")
+            for result in self.search.search(
+                query, limit=limit, include_children=include_children
+            )
+        ]
 
     def get_bookmark(self, tweet_id: str) -> dict[str, Any]:
         detail = self.db.get_bookmark(tweet_id)
