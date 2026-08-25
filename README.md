@@ -4,6 +4,10 @@ X Bookmark Memory turns your X bookmarks into a private archive that an agent ca
 
 The default sync path uses [tweetxvault](https://github.com/lhl/tweetxvault). You can also import xarchive or Scrollmark JSON, or use the official X bookmarks API with your own OAuth token.
 
+## Specs and design docs
+
+Start with [SPECS.md](SPECS.md). It links the canonical design specification, implementation plan, architecture overview, and operations guide without duplicating them.
+
 ## What gets searchable
 
 A bookmark can be found through more than its tweet caption. The archive stores each source as a separate document with provenance:
