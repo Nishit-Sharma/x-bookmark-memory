@@ -202,8 +202,8 @@ class LinkExtractor:
         try:
             import trafilatura
         except ImportError:
-            trafilatura = None
-        if trafilatura is not None:
+            pass
+        else:
             try:
                 text = (
                     trafilatura.extract(

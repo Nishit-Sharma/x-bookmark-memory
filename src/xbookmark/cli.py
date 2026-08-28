@@ -33,6 +33,7 @@ from xbookmark.ingest.xarchive import XArchiveSource
 from xbookmark.memory_map import build_memory_map
 from xbookmark.paths import ArchivePaths
 from xbookmark.search.service import SearchService
+from xbookmark.visual_benchmark import load_visual_anchors, run_visual_benchmark
 
 app = typer.Typer(no_args_is_help=True)
 import_app = typer.Typer(no_args_is_help=True)
@@ -388,6 +389,46 @@ def process_images(
     )
     for error in summary.errors:
         typer.echo(error, err=True)
+
+
+@app.command("benchmark-visual")
+def benchmark_visual(
+    anchors: Path,
+    report: Annotated[Path, typer.Option("--report")],
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    """Evaluate private visual-recall anchors without syncing or changing the archive."""
+    try:
+        with closing(_db(data_dir)) as db:
+            visual_index = _visual_if_available(db)
+            if visual_index is None or not visual_index.is_available():
+                raise OptionalFeatureUnavailable("visual benchmark", extra="search")
+            service = SearchService(
+                db,
+                hybrid_index=_hybrid_if_available(db),
+                visual_index=visual_index,
+            )
+            result = run_visual_benchmark(
+                load_visual_anchors(anchors),
+                lambda query, limit: service.search(
+                    query,
+                    limit=limit,
+                    visual_recall=True,
+                ),
+            )
+    except (OSError, ValueError, OptionalFeatureUnavailable) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    summary = result["summary"]
+    typer.echo(
+        f"visual benchmark: anchors={summary['anchors']} passed={summary['passed']} "
+        f"pass_rate={summary['pass_rate']:.0%} duplicates={summary['duplicate_results']} "
+        f"report={report}"
+    )
+    if not summary["accepted"]:
+        raise typer.Exit(code=1)
 
 
 @export_app.command("jsonl")

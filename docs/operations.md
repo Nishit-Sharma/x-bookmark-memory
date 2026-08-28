@@ -24,6 +24,29 @@ xbookmark recall 'query terms' --limit 12
 prints JSON results, and exits. Inspect a result with `xbookmark show <tweet-id>`.
 No MCP server or background worker is involved.
 
+Recall checks text and visual indexes and returns each bookmark once. Use
+`--visual` for layout, component, style, design, or inspiration requests, then
+inspect the local image identified by `matched_media_id` before relying on it.
+
+## Backfill and verify static images
+
+Run the resumable foreground backfill after installing the search and enrichment extras:
+
+```sh
+xbookmark process-images --budget 100000
+```
+
+The command reports Visual Coverage and exits; rerun it after a failed download
+or interrupted batch. Keep the private anchor JSONL and report outside the
+repository, then run the read-only acceptance benchmark:
+
+```sh
+xbookmark benchmark-visual /private/path/visual-anchors.jsonl --report /private/path/visual-report.json
+```
+
+Acceptance requires at least 20 anchors, an 80% coherent-visual-match rate in
+the top five, and zero duplicate parent bookmarks.
+
 Do not install cron, launchd, or systemd jobs for this project. The optional
 Compose path is also one-shot: `docker compose run --rm sync`.
 

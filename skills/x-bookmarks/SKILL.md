@@ -9,7 +9,8 @@ Use the local `xbookmark` CLI. Do not use the paid X API or X MCP.
 
 ## Per-request workflow
 
-1. Run one foreground sync and search:
+1. Run one foreground sync and search. Recall checks both Text Evidence and
+   Visual Evidence, fuses their ranks, and returns each parent bookmark once:
 
    ```sh
    xbookmark recall '<query>' --limit 12
@@ -18,11 +19,24 @@ Use the local `xbookmark` CLI. Do not use the paid X API or X MCP.
    `recall` syncs from tweetxvault, searches the local archive, then exits. Do not
    continue with stale results if sync fails.
 
+   For layout, components, style, design, or visual-inspiration requests, select
+   Visual Recall so visual rank has twice the influence:
+
+   ```sh
+   xbookmark recall '<query>' --visual --limit 12
+   ```
+
 2. Inspect promising results before relying on them:
 
    ```sh
    xbookmark show <tweet-id>
    ```
+
+   For a result whose `matched_modalities` includes `visual`, find its
+   `matched_media_id` in the shown bookmark's `media` list and inspect that
+   image's `local_source_path`, or its `local_relative_path` under the archive
+   data directory, with the available image-viewing tool. Do not rely on a visual
+   match that you could not inspect.
 
 3. Use the bookmark's post text, author, links, media metadata, and child content
    as private research context. Open live links only when the task benefits from
