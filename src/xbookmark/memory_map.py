@@ -442,7 +442,7 @@ html[data-render-ready=true] #fallback{display:none}#a11y-status{position:absolu
 </section>
 <section id="help" class="chrome glass hidden" aria-label="Map controls"><div class="panel-title mono">Navigation <button id="close-help" class="icon-button" aria-label="Close controls">×</button></div><div class="help-grid"><div><b>Orbit</b>Drag or use arrow keys.</div><div><b>Zoom</b>Wheel, pinch, or + / −.</div><div><b>Select</b>Click, tap, or search.</div><div><b>Focus</b>Enter locks the current target.</div><div><b>Reset</b>Press R at any time.</div><div><b>Search</b>Press / to jump to search.</div></div></section>
 <div id="search-shell" class="chrome glass"><div class="search-mark">⌕</div><input id="search" aria-label="Search bookmarks" placeholder="Search bookmark memory…" autocomplete="off"><span id="count" class="mono"></span><button id="filter-button" class="filter-button" aria-label="Open settings">☷</button><div id="search-results" class="glass hidden" role="listbox"></div></div>
-<div id="tooltip" class="glass hidden"></div><div id="status" class="chrome mono"><span id="render-ready">● Local</span> · 384D → 3D projection · <span id="sync-state">synced</span></div>
+<div id="tooltip" class="glass hidden"></div><div id="status" class="chrome mono"><span id="render-ready">● Local</span> · <span id="status-dimensions"></span>D → 3D projection · <span id="sync-state">synced</span></div>
 <div id="a11y-status" aria-live="polite"></div>
 <section id="fallback"><div class="fallback-card glass"><h1>Bookmark Memory</h1><p>The 3D renderer could not start. Your private bookmark data is still available as searchable text below. The visualization uses a pinned Three.js module and never sends bookmark content to a server.</p><input id="fallback-search" aria-label="Search bookmark fallback" placeholder="Search bookmarks"><div id="fallback-list" class="fallback-list"></div></div></section>
 <script id="bookmark-data" type="application/json">__XBOOKMARK_DATA__</script>
@@ -457,6 +457,7 @@ const stage=document.getElementById("stage"),canvas=document.getElementById("sce
 const fallbackList=document.getElementById("fallback-list"),fallbackSearch=document.getElementById("fallback-search");
 document.getElementById("brand-count").textContent=bookmarks.length.toLocaleString();
 document.getElementById("dimension-readout").textContent=data.dimensions;
+document.getElementById("status-dimensions").textContent=data.dimensions;
 document.getElementById("count").textContent=`${bookmarks.length.toLocaleString()} / ${data.dimensions}D`;
 
 function fillFallback(query=""){

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
+from xbookmark.media import is_static_image
 from xbookmark.models import (
     DocumentRecord,
     SearchQuery,
@@ -386,14 +387,7 @@ class ArchiveDB:
                         now,
                     ),
                 )
-                if media.alt_text and media.media_type.lower() in {
-                    "photo",
-                    "image",
-                    "png",
-                    "jpg",
-                    "jpeg",
-                    "webp",
-                }:
+                if media.alt_text and is_static_image(media.media_type, media.mime_type):
                     alt_hash = canonical_json_hash(
                         {
                             "kind": "image_alt_text",

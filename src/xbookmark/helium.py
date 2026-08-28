@@ -43,6 +43,9 @@ def install_helium_support() -> None:
     )
     chromium.CHROMIUM_BROWSER_ORDER = tuple(chromium.CHROMIUM_BROWSERS)
 
+
+def install_tweetxvault_lancedb_null_vector_compatibility() -> None:
+    """Default TweetXVault's full-schema LanceDB merges to nullable vectors."""
     merge: Any = import_module("lancedb.merge")
     original_execute = merge.LanceMergeInsertBuilder.execute
     if not getattr(original_execute, "_xbookmark_null_vectors", False):
@@ -62,6 +65,7 @@ def install_helium_support() -> None:
 
 def main() -> None:
     install_helium_support()
+    install_tweetxvault_lancedb_null_vector_compatibility()
     app = import_module("tweetxvault.cli").app
     app()
 

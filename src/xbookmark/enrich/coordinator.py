@@ -18,6 +18,7 @@ from xbookmark.index.reindex import DocumentIndex, ReindexService
 from xbookmark.index.visual import VisualImageRecord
 from xbookmark.jobs.queue import JobQueue
 from xbookmark.jobs.worker import JobWorker, WorkerSummary
+from xbookmark.media import is_static_image
 from xbookmark.media.downloader import MediaDownloader
 from xbookmark.media.ffmpeg import FFmpegAudioExtractor
 from xbookmark.provenance import canonical_json_hash
@@ -103,10 +104,6 @@ class EnrichmentCoordinator:
         return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
     @staticmethod
-    def _is_image(media_type: str) -> bool:
-        return media_type.lower() in {"photo", "image", "png", "jpg", "jpeg", "webp"}
-
-    @staticmethod
     def _is_audio_video(media_type: str) -> bool:
         return media_type.lower() in {"video", "animated_gif", "gif", "audio", "mp4", "mov", "webm"}
 
@@ -117,7 +114,7 @@ class EnrichmentCoordinator:
         digest = str(media["file_sha256"])
         media_type = str(media["media_type"])
         queued = 0
-        if self._is_image(media_type):
+        if is_static_image(media_type, media.get("mime_type")):
             if not media.get("ocr_text"):
                 queued += int(
                     self.queue.enqueue(
@@ -148,7 +145,7 @@ class EnrichmentCoordinator:
         media = self.db.get_media(media_id)
         if (
             media is None
-            or not self._is_image(str(media["media_type"]))
+            or not is_static_image(str(media["media_type"]), media.get("mime_type"))
             or not media.get("file_sha256")
             or not media.get("local_relative_path")
             or media.get("ocr_text") is not None
@@ -173,7 +170,7 @@ class EnrichmentCoordinator:
     def enqueue_static_images(self) -> int:
         queued = 0
         for media in self.db.list_media():
-            if not self._is_image(str(media["media_type"])):
+            if not is_static_image(str(media["media_type"]), media.get("mime_type")):
                 continue
             media_id = str(media["media_id"])
             if self._is_downloaded(media):
@@ -256,7 +253,7 @@ class EnrichmentCoordinator:
         media = self.db.get_media(media_id)
         if media is None:
             raise KeyError(media_id)
-        if not self._is_image(str(media["media_type"])):
+        if not is_static_image(str(media["media_type"]), media.get("mime_type")):
             raise ValueError(f"media is not a static image: {media_id}")
         source_path = media.get("local_source_path")
         asset = (
@@ -428,7 +425,9 @@ class EnrichmentCoordinator:
                 break
 
         eligible = [
-            media for media in self.db.list_media() if self._is_image(str(media["media_type"]))
+            media
+            for media in self.db.list_media()
+            if is_static_image(str(media["media_type"]), media.get("mime_type"))
         ]
         downloaded = [media for media in eligible if self._is_downloaded(media)]
         records = [

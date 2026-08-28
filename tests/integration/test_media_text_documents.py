@@ -57,6 +57,20 @@ def test_static_image_alt_text_is_persisted_and_indexed_with_provenance(tmp_path
                 source_url="https://pbs.twimg.com/tweet_video_thumb/gif.jpg",
                 alt_text="Animated loading indicator",
             ),
+            SourceMedia(
+                media_id="mime-image",
+                media_type="unknown",
+                mime_type="image/png",
+                source_url="https://pbs.twimg.com/media/unknown",
+                alt_text="A MIME-classified static image",
+            ),
+            SourceMedia(
+                media_id="mime-gif",
+                media_type="unknown",
+                mime_type="image/gif",
+                source_url="https://pbs.twimg.com/media/animated",
+                alt_text="A MIME-classified animated image",
+            ),
         ),
         raw_payload={"tweet_id": "alt-text"},
         source_adapter="tweetxvault",
@@ -78,7 +92,9 @@ def test_static_image_alt_text_is_persisted_and_indexed_with_provenance(tmp_path
     assert photo["alt_text"] == "A blue navigation sidebar"
     assert documents["image_alt_text:photo-1"].text == "A blue navigation sidebar"
     assert documents["image_alt_text:photo-1"].provenance["media_id"] == "photo-1"
+    assert documents["image_alt_text:mime-image"].text == "A MIME-classified static image"
     assert "image_alt_text:gif-1" not in documents
+    assert "image_alt_text:mime-gif" not in documents
     assert db.search(SearchQuery(text="navigation sidebar"), limit=1)[0].matched_document_kind == (
         "image_alt_text"
     )
