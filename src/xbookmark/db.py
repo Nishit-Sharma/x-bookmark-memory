@@ -101,6 +101,7 @@ class ArchiveDB:
                 width INTEGER,
                 height INTEGER,
                 duration_seconds REAL,
+                alt_text TEXT,
                 local_source_path TEXT,
                 local_relative_path TEXT,
                 file_sha256 TEXT,
@@ -172,6 +173,10 @@ class ArchiveDB:
             CREATE INDEX IF NOT EXISTS idx_media_tweet ON media(tweet_id);
             """
         )
+        if "alt_text" not in {
+            str(row["name"]) for row in self.connection.execute("PRAGMA table_info(media)")
+        }:
+            self.connection.execute("ALTER TABLE media ADD COLUMN alt_text TEXT")
         # Some custom SQLite builds omit FTS5. Exact search falls back to LIKE.
         with suppress(sqlite3.OperationalError):
             self.connection.executescript(
@@ -248,6 +253,12 @@ class ArchiveDB:
             "SELECT raw_record_id, source_revision FROM bookmarks WHERE tweet_id = ?",
             (bookmark.tweet_id,),
         ).fetchone()
+        stored_alt_text = {
+            str(row["media_id"]): row["alt_text"]
+            for row in self.connection.execute(
+                "SELECT media_id, alt_text FROM media WHERE tweet_id = ?", (bookmark.tweet_id,)
+            )
+        }
         transaction = self.connection if commit else nullcontext()
         with transaction:
             raw_record_id = self._store_raw(bookmark)
@@ -255,6 +266,11 @@ class ArchiveDB:
                 existing is not None
                 and int(existing["raw_record_id"]) == raw_record_id
                 and existing["source_revision"] == bookmark.source_revision
+                and not any(
+                    media.alt_text is not None
+                    and stored_alt_text.get(media.media_id) != media.alt_text
+                    for media in bookmark.media
+                )
             ):
                 return UpsertResult(inserted=False, updated=False, raw_record_id=raw_record_id)
             self.connection.execute(
@@ -339,8 +355,8 @@ class ArchiveDB:
                     """
                     INSERT INTO media
                         (media_id, tweet_id, source_url, media_type, mime_type, width, height,
-                         duration_seconds, local_source_path, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         duration_seconds, alt_text, local_source_path, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(media_id) DO UPDATE SET
                         tweet_id=excluded.tweet_id,
                         source_url=excluded.source_url,
@@ -349,6 +365,7 @@ class ArchiveDB:
                         width=excluded.width,
                         height=excluded.height,
                         duration_seconds=excluded.duration_seconds,
+                        alt_text=COALESCE(excluded.alt_text, media.alt_text),
                         local_source_path=COALESCE(
                             excluded.local_source_path,
                             media.local_source_path
@@ -364,10 +381,41 @@ class ArchiveDB:
                         media.width,
                         media.height,
                         media.duration_seconds,
+                        media.alt_text,
                         media.local_source_path,
                         now,
                     ),
                 )
+                if media.alt_text and media.media_type.lower() in {
+                    "photo",
+                    "image",
+                    "png",
+                    "jpg",
+                    "jpeg",
+                    "webp",
+                }:
+                    alt_hash = canonical_json_hash(
+                        {
+                            "kind": "image_alt_text",
+                            "tweet_id": bookmark.tweet_id,
+                            "media_id": media.media_id,
+                            "text": media.alt_text,
+                        }
+                    )
+                    self.upsert_document(
+                        document_id=f"image_alt_text:{media.media_id}",
+                        parent_tweet_id=bookmark.tweet_id,
+                        kind="image_alt_text",
+                        text=media.alt_text,
+                        provenance={
+                            "source": bookmark.source_adapter,
+                            "raw_record_id": raw_record_id,
+                            "media_id": media.media_id,
+                            "source_url": media.source_url,
+                        },
+                        content_hash=alt_hash,
+                        commit=False,
+                    )
             for link in bookmark.links:
                 self.connection.execute(
                     """

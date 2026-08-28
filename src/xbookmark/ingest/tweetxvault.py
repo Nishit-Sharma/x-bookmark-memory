@@ -41,6 +41,28 @@ def _datetime(value: Any) -> datetime | None:
             return None
 
 
+def _media_alt_text(record: dict[str, Any], media: dict[str, Any]) -> str | None:
+    for key in ("alt_text", "ext_alt_text"):
+        value = media.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+
+    media_key = _string(media.get("media_key") or media.get("media_id"))
+    pending = [record.get("raw_json")]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, dict):
+            if media_key and _string(value.get("media_key") or value.get("id_str")) == media_key:
+                for key in ("ext_alt_text", "alt_text"):
+                    alt_text = value.get(key)
+                    if isinstance(alt_text, str) and alt_text.strip():
+                        return alt_text.strip()
+            pending.extend(value.values())
+    return None
+
+
 def _stable_raw_payload(record: dict[str, Any]) -> dict[str, Any]:
     def stable(value: Any) -> Any:
         if isinstance(value, dict):
@@ -164,6 +186,7 @@ def normalize_tweetxvault_record(
                     width=int(item["width"]) if item.get("width") is not None else None,
                     height=int(item["height"]) if item.get("height") is not None else None,
                     duration_seconds=duration_seconds,
+                    alt_text=_media_alt_text(record, item),
                     local_source_path=local_path,
                 )
             )
@@ -297,7 +320,7 @@ class TweetxvaultSource:
         path, temporary = self._export()
         try:
             rows, digest = _load_records(path)
-            checkpoint = f"3:{digest}"
+            checkpoint = f"4:{digest}"
             if cursor is not None and cursor.value == checkpoint:
                 self._checkpoint = cursor
                 return
