@@ -5,6 +5,7 @@ import pytest
 
 from xbookmark.index.embeddings import OptionalFeatureUnavailable
 from xbookmark.index.visual import LanceVisualIndex, VisualImageRecord
+from xbookmark.models import SearchQuery
 
 
 class FixtureVisualEmbeddings:
@@ -70,3 +71,40 @@ def test_visual_index_reports_missing_lancedb(tmp_path: Path, monkeypatch) -> No
 
     with pytest.raises(OptionalFeatureUnavailable, match="visual index"):
         LanceVisualIndex(tmp_path, FixtureVisualEmbeddings()).is_available()
+
+
+class FakeQuery:
+    def __init__(self, rows: list[dict[str, object]]) -> None:
+        self.rows = rows
+
+    def limit(self, _limit: int):
+        return self
+
+    def to_list(self) -> list[dict[str, object]]:
+        return self.rows
+
+
+class FakeTable:
+    def __init__(self, rows: list[dict[str, object]]) -> None:
+        self.rows = rows
+
+    def search(self, _vector, *, query_type: str):
+        assert query_type == "vector"
+        return FakeQuery(self.rows)
+
+
+def test_visual_search_keeps_the_best_image_per_parent(tmp_path: Path, monkeypatch) -> None:
+    index = LanceVisualIndex(tmp_path, FixtureVisualEmbeddings())
+    table = FakeTable(
+        [
+            {"media_id": "m2", "parent_tweet_id": "tweet-a"},
+            {"media_id": "m1", "parent_tweet_id": "tweet-a"},
+            {"media_id": "m3", "parent_tweet_id": "tweet-b"},
+        ]
+    )
+    monkeypatch.setattr(index, "_open_table", lambda: table)
+
+    hits = index.search(SearchQuery(text="dashboard layout"), limit=5)
+
+    assert [hit.parent_tweet_id for hit in hits] == ["tweet-a", "tweet-b"]
+    assert [hit.matched_media_id for hit in hits] == ["m2", "m3"]

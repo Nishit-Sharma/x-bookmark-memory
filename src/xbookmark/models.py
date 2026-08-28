@@ -79,8 +79,12 @@ class SearchResult(FrozenModel):
     author_display_name: str
     saved_at: datetime | None = None
     matched_document_kind: str = "tweet"
+    matched_modalities: tuple[Literal["text", "visual"], ...] = ("text",)
+    matched_media_id: str | None = None
     snippet: str
     fused_score: float | None = None
+    text_rank: int | None = None
+    visual_rank: int | None = None
     keyword_rank: int | None = None
     dense_rank: int | None = None
     media_count: int = 0
@@ -107,6 +111,10 @@ class IndexHit(FrozenModel):
     parent_tweet_id: str | None = None
     kind: str = "tweet"
     text: str = ""
+    matched_modalities: tuple[Literal["text", "visual"], ...] = ("text",)
+    matched_media_id: str | None = None
+    text_rank: int | None = None
+    visual_rank: int | None = None
     keyword_rank: int | None = None
     dense_rank: int | None = None
     fused_score: float = 0.0

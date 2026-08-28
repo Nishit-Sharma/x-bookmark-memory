@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from contextlib import nullcontext, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from xbookmark.models import (
@@ -749,8 +749,12 @@ class ArchiveDB:
         tweet_id: str,
         *,
         matched_document_kind: str = "tweet",
+        matched_modalities: tuple[Literal["text", "visual"], ...] = ("text",),
+        matched_media_id: str | None = None,
         snippet: str | None = None,
         fused_score: float | None = None,
+        text_rank: int | None = None,
+        visual_rank: int | None = None,
         keyword_rank: int | None = None,
         dense_rank: int | None = None,
     ) -> SearchResult | None:
@@ -790,8 +794,12 @@ class ArchiveDB:
             author_display_name=str(row["display_name"]),
             saved_at=saved,
             matched_document_kind=matched_document_kind,
+            matched_modalities=matched_modalities,
+            matched_media_id=matched_media_id,
             snippet=snippet if snippet is not None else str(row["text"]),
             fused_score=fused_score,
+            text_rank=text_rank,
+            visual_rank=visual_rank,
             keyword_rank=keyword_rank,
             dense_rank=dense_rank,
             media_count=int(row["media_count"]),

@@ -3,45 +3,72 @@ from __future__ import annotations
 from xbookmark.db import ArchiveDB
 from xbookmark.index.embeddings import OptionalFeatureUnavailable
 from xbookmark.index.fts import exact_search
-from xbookmark.index.hybrid import HybridSearchBackend
-from xbookmark.models import SearchQuery, SearchResult
+from xbookmark.index.hybrid import HybridSearchBackend, parent_reciprocal_rank_fusion
+from xbookmark.index.visual import VisualSearchBackend
+from xbookmark.models import IndexHit, SearchQuery, SearchResult
 from xbookmark.search.filters import parse_query
 
 
 class SearchService:
-    def __init__(self, db: ArchiveDB, hybrid_index: HybridSearchBackend | None = None) -> None:
+    def __init__(
+        self,
+        db: ArchiveDB,
+        hybrid_index: HybridSearchBackend | None = None,
+        visual_index: VisualSearchBackend | None = None,
+    ) -> None:
         self.db = db
         self.hybrid_index = hybrid_index
+        self.visual_index = visual_index
 
     def search(
-        self, query: str, limit: int = 20, *, include_children: bool = True
+        self,
+        query: str,
+        limit: int = 20,
+        *,
+        include_children: bool = True,
+        visual_recall: bool = False,
     ) -> list[SearchResult]:
         parsed = parse_query(query)
         if not include_children:
             parsed = parsed.model_copy(update={"kind": "tweet"})
-        if self.hybrid_index is None or not parsed.text:
+        if not parsed.text:
             return exact_search(self.db, parsed, limit=limit)
 
         exact_hits = exact_search(self.db, parsed, limit=limit)
-        hits = self.hybrid_index.search(parsed, limit=max(limit * 4, 20))
-        if not hits:
+        semantic_hits = (
+            self.hybrid_index.search(parsed, limit=max(limit * 4, 20))
+            if self.hybrid_index is not None
+            else []
+        )
+        visual_hits = self._visual_search(parsed, max(limit * 4, 20))
+        if not semantic_hits and not visual_hits:
             return exact_hits
+        text_hits = self._index_hits(exact_hits)
+        text_hits.extend(semantic_hits)
+        hits = parent_reciprocal_rank_fusion(
+            text_hits,
+            visual_hits,
+            visual_weight=2.0 if visual_recall else 1.0,
+        )
 
-        output = list(exact_hits)
-        seen = {result.tweet_id for result in exact_hits}
+        output: list[SearchResult] = []
         for hit in hits:
             if len(output) >= limit:
                 break
             if parsed.kind is not None and hit.kind != parsed.kind:
                 continue
             tweet_id = hit.parent_tweet_id
-            if not tweet_id or tweet_id in seen:
+            if not tweet_id:
                 continue
             result = self.db.search_result_for_tweet(
                 tweet_id,
                 matched_document_kind=hit.kind,
-                snippet=hit.text,
+                matched_modalities=hit.matched_modalities,
+                matched_media_id=hit.matched_media_id,
+                snippet=hit.text or None,
                 fused_score=hit.fused_score,
+                text_rank=hit.text_rank,
+                visual_rank=hit.visual_rank,
                 keyword_rank=hit.keyword_rank,
                 dense_rank=hit.dense_rank,
             )
@@ -49,11 +76,31 @@ class SearchService:
                 continue
             if not self._matches_filters(result, parsed):
                 continue
-            seen.add(tweet_id)
             output.append(result)
-            if len(output) >= limit:
-                break
         return output
+
+    @staticmethod
+    def _index_hits(results: list[SearchResult]) -> list[IndexHit]:
+        return [
+            IndexHit(
+                document_id=f"exact:{result.tweet_id}",
+                parent_tweet_id=result.tweet_id,
+                kind=result.matched_document_kind,
+                text=result.snippet,
+                text_rank=position,
+                keyword_rank=result.keyword_rank,
+            )
+            for position, result in enumerate(results, start=1)
+        ]
+
+    def _visual_search(self, query: SearchQuery, limit: int) -> list[IndexHit]:
+        if self.visual_index is None:
+            return []
+        try:
+            return self.visual_index.search(query, limit)
+        except Exception:
+            # Visual coverage is optional; text retrieval remains authoritative.
+            return []
 
     def _matches_filters(self, result: SearchResult, query: SearchQuery) -> bool:
         if query.from_username and result.author_username.lower() != query.from_username.lower():
@@ -80,14 +127,27 @@ class SearchService:
                 return False
         return True
 
-    def related(self, tweet_id: str, limit: int = 20) -> list[SearchResult]:
+    def related(
+        self, tweet_id: str, limit: int = 20, *, visual_recall: bool = False
+    ) -> list[SearchResult]:
         detail = self.db.get_bookmark(tweet_id)
         if detail is None:
             raise KeyError(tweet_id)
-        if self.hybrid_index is None:
+        if self.hybrid_index is None and self.visual_index is None:
             raise OptionalFeatureUnavailable("semantic related search", extra="search")
         parsed = SearchQuery(text=str(detail["text"]))
-        hits = self.hybrid_index.search(parsed, limit=max(limit * 4, 20))
+        candidate_limit = max(limit * 4, 20)
+        text_hits = (
+            self.hybrid_index.search(parsed, limit=candidate_limit)
+            if self.hybrid_index is not None
+            else []
+        )
+        visual_hits = self._visual_related(tweet_id, parsed, candidate_limit)
+        hits = parent_reciprocal_rank_fusion(
+            text_hits,
+            visual_hits,
+            visual_weight=2.0 if visual_recall else 1.0,
+        )
         output: list[SearchResult] = []
         seen = {tweet_id}
         for hit in hits:
@@ -97,8 +157,12 @@ class SearchService:
             result = self.db.search_result_for_tweet(
                 candidate_id,
                 matched_document_kind=hit.kind,
-                snippet=hit.text,
+                matched_modalities=hit.matched_modalities,
+                matched_media_id=hit.matched_media_id,
+                snippet=hit.text or None,
                 fused_score=hit.fused_score,
+                text_rank=hit.text_rank,
+                visual_rank=hit.visual_rank,
                 keyword_rank=hit.keyword_rank,
                 dense_rank=hit.dense_rank,
             )
@@ -109,3 +173,13 @@ class SearchService:
             if len(output) >= limit:
                 break
         return output
+
+    def _visual_related(self, tweet_id: str, query: SearchQuery, limit: int) -> list[IndexHit]:
+        if self.visual_index is None:
+            return []
+        try:
+            return self.visual_index.related(tweet_id, limit) or self.visual_index.search(
+                query, limit
+            )
+        except Exception:
+            return []

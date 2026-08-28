@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from xbookmark.index.embeddings import EmbeddingProvider, OptionalFeatureUnavailable
 from xbookmark.models import DocumentRecord, IndexHit, SearchQuery
@@ -73,6 +73,76 @@ def reciprocal_rank_fusion(
             )
         )
     output.sort(key=lambda item: (-item.fused_score, item.document_id))
+    return output
+
+
+def parent_reciprocal_rank_fusion(
+    text: Sequence[IndexHit],
+    visual: Sequence[IndexHit],
+    *,
+    visual_weight: float = 1.0,
+    k: int = 60,
+) -> list[IndexHit]:
+    """Fuse the best text and image ranks once per parent bookmark."""
+    combined: dict[str, dict[str, Any]] = {}
+    for position, hit in enumerate(text, start=1):
+        parent_id = hit.parent_tweet_id
+        if not parent_id or parent_id in combined:
+            continue
+        rank = hit.text_rank or position
+        combined[parent_id] = {
+            "text": hit,
+            "visual": None,
+            "text_rank": rank,
+            "visual_rank": None,
+            "score": 1.0 / (k + rank),
+        }
+    seen_visual: set[str] = set()
+    for position, hit in enumerate(visual, start=1):
+        parent_id = hit.parent_tweet_id
+        if not parent_id or parent_id in seen_visual:
+            continue
+        seen_visual.add(parent_id)
+        rank = hit.visual_rank or position
+        entry = combined.setdefault(
+            parent_id,
+            {
+                "text": None,
+                "visual": None,
+                "text_rank": None,
+                "visual_rank": None,
+                "score": 0.0,
+            },
+        )
+        entry["visual"] = hit
+        entry["visual_rank"] = rank
+        entry["score"] += visual_weight / (k + rank)
+
+    output: list[IndexHit] = []
+    for parent_id, entry in combined.items():
+        text_hit: IndexHit | None = entry["text"]
+        visual_hit: IndexHit | None = entry["visual"]
+        source = text_hit or visual_hit
+        assert source is not None
+        modalities: tuple[Literal["text", "visual"], ...] = (
+            ("text", "visual") if text_hit and visual_hit else source.matched_modalities
+        )
+        output.append(
+            IndexHit(
+                document_id=source.document_id,
+                parent_tweet_id=parent_id,
+                kind=text_hit.kind if text_hit else "visual_image",
+                text=text_hit.text if text_hit else "",
+                matched_modalities=modalities,
+                matched_media_id=visual_hit.matched_media_id if visual_hit else None,
+                text_rank=entry["text_rank"],
+                visual_rank=entry["visual_rank"],
+                keyword_rank=text_hit.keyword_rank if text_hit else None,
+                dense_rank=text_hit.dense_rank if text_hit else None,
+                fused_score=float(entry["score"]),
+            )
+        )
+    output.sort(key=lambda item: (-item.fused_score, item.parent_tweet_id or ""))
     return output
 
 
