@@ -16,11 +16,11 @@ Make static images first-class evidence in bookmark recall, related-bookmark dis
 
 ## Representations
 
-Keep the existing `BAAI/bge-small-en-v1.5` text vectors and LanceDB document index unchanged. Add a separate disposable visual index using FastEmbed's paired `Qdrant/clip-ViT-B-32-text` and `Qdrant/clip-ViT-B-32-vision` encoders. The paired encoders produce compatible 512-dimensional vectors; text and image vectors are never averaged with the existing 384-dimensional BGE vectors.
+Keep the existing `BAAI/bge-small-en-v1.5` text vectors and LanceDB document index unchanged. The initial paired FastEmbed CLIP encoder scored 70 percent on the private 20-anchor top-five benchmark, below the accepted 80 percent gate. The separate disposable visual index therefore uses one local `google/siglip2-base-patch16-224` Transformers model for compatible normalized 768-dimensional text and image vectors; these vectors are never averaged with the existing 384-dimensional BGE vectors.
 
 Preserve one visual vector per static image. A text query is embedded in both text spaces. Search uses the best-matching image per parent bookmark, then fuses parent ranks. A multimodal bookmark remains one result.
 
-The initial implementation does not generate image descriptions. Tesseract OCR and source alt text become Text Evidence. Direct image embeddings provide Visual Evidence. If the acceptance benchmark fails, evaluate SigLIP 2 and retain the smallest model that passes.
+The implementation does not generate image descriptions. Tesseract OCR and source alt text become Text Evidence. Direct image embeddings provide Visual Evidence. SigLIP2 image inference is batched, selects MPS when available, falls back to CPU, and runs only in the existing foreground lifecycle.
 
 ## Retrieval
 
@@ -30,7 +30,7 @@ Ordinary recall queries both spaces with equal reciprocal-rank contribution. Vis
 
 ## Memory map
 
-The sphere remains one point per bookmark. It combines 40 percent normalized text similarity with 60 percent shared CLIP text-image similarity. Multi-image bookmarks use a normalized image centroid for projection while preserving per-image vectors for selection and related evidence.
+The sphere remains one point per bookmark. It combines 40 percent normalized text similarity with 60 percent shared SigLIP2 text-image similarity. Multi-image bookmarks use a normalized image centroid for projection while preserving per-image vectors for selection and related evidence.
 
 ## Lifecycle
 

@@ -82,6 +82,9 @@ class Doctor:
         for module, name, extra in (
             ("lancedb", "lancedb", "search"),
             ("fastembed", "fastembed", "search"),
+            ("PIL", "pillow", "search"),
+            ("transformers", "transformers", "search"),
+            ("torch", "torch", "search"),
         ):
             available = self.module_available(module)
             results.append(

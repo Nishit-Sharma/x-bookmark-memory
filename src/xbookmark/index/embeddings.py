@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol, cast
 
 
 class OptionalFeatureUnavailable(RuntimeError):
@@ -74,74 +74,106 @@ class FastEmbedProvider:
         return list(map(float, vector))
 
 
-class FastEmbedVisualProvider:
-    TEXT_MODEL_ID = "Qdrant/clip-ViT-B-32-text"
-    IMAGE_MODEL_ID = "Qdrant/clip-ViT-B-32-vision"
-    DIMENSION = 512
+class Siglip2VisualProvider:
+    MODEL_ID = "google/siglip2-base-patch16-224"
+    DIMENSION = 768
+    IMAGE_BATCH_SIZE = 16
 
     def __init__(self) -> None:
-        self._text_model: object | None = None
-        self._image_model: object | None = None
+        self._model: Any | None = None
+        self._processor: Any | None = None
+        self._torch: Any | None = None
+        self._image: Any | None = None
+        self._device = "cpu"
 
     @property
     def text_model_id(self) -> str:
-        return self.TEXT_MODEL_ID
+        return self.MODEL_ID
 
     @property
     def image_model_id(self) -> str:
-        return self.IMAGE_MODEL_ID
+        return self.MODEL_ID
 
     @property
     def dimension(self) -> int:
         return self.DIMENSION
 
-    def _load_text(self) -> object:
-        if self._text_model is not None:
-            return self._text_model
+    def _load(self) -> tuple[Any, Any, Any, Any]:
+        if self._model is not None:
+            return self._model, self._processor, self._torch, self._image
         try:
-            from fastembed import TextEmbedding
+            import torch
+            from PIL import Image
+            from transformers import AutoModel, AutoProcessor
         except ImportError as exc:
             raise OptionalFeatureUnavailable("visual embeddings", extra="search") from exc
         try:
-            self._text_model = TextEmbedding(model_name=self.text_model_id)
+            processor = AutoProcessor.from_pretrained(self.MODEL_ID)
+            model = AutoModel.from_pretrained(self.MODEL_ID)
+            mps = getattr(torch.backends, "mps", None)
+            device = "mps" if mps is not None and mps.is_available() else "cpu"
+            try:
+                model.to(device)
+            except Exception:
+                if device != "mps":
+                    raise
+                device = "cpu"
+                model.to(device)
+            model.eval()
         except Exception as exc:
             raise EmbeddingModelUnavailable(
-                f"visual text encoder is unavailable: {self.text_model_id}"
+                f"visual encoder is unavailable: {self.MODEL_ID}"
             ) from exc
-        return self._text_model
+        self._model = model
+        self._processor = processor
+        self._torch = torch
+        self._image = Image
+        self._device = device
+        return model, processor, torch, Image
 
-    def _load_image(self) -> object:
-        if self._image_model is not None:
-            return self._image_model
+    def _encode(self, method: str, inputs: Any) -> list[list[float]]:
+        model, _processor, torch, _image = self._load()
+
+        def run(device: str) -> Any:
+            with torch.no_grad():
+                return getattr(model, method)(**inputs.to(device))
+
         try:
-            from fastembed import ImageEmbedding
-        except ImportError as exc:
-            raise OptionalFeatureUnavailable("visual embeddings", extra="search") from exc
-        try:
-            self._image_model = ImageEmbedding(model_name=self.image_model_id)
+            try:
+                features = run(self._device)
+            except Exception:
+                if self._device != "mps":
+                    raise
+                self._device = "cpu"
+                model.to(self._device)
+                features = run(self._device)
+            features = getattr(features, "pooler_output", features)
+            lengths = features.norm(p=2, dim=-1, keepdim=True).clamp_min(1e-12)
+            return cast(list[list[float]], features.div(lengths).detach().cpu().tolist())
         except Exception as exc:
-            raise EmbeddingModelUnavailable(
-                f"visual image encoder is unavailable: {self.image_model_id}"
-            ) from exc
-        return self._image_model
+            raise EmbeddingModelUnavailable(f"visual encoder failed: {self.MODEL_ID}") from exc
 
     def embed_images(self, paths: Sequence[Path]) -> list[list[float]]:
-        model = self._load_image()
-        try:
-            values = model.embed(list(paths))  # type: ignore[attr-defined]
-            return [list(map(float, vector)) for vector in values]
-        except Exception as exc:
-            raise EmbeddingModelUnavailable(
-                f"visual image encoder failed: {self.image_model_id}"
-            ) from exc
+        if not paths:
+            return []
+        _model, processor, _torch, image_module = self._load()
+        vectors: list[list[float]] = []
+        for start in range(0, len(paths), self.IMAGE_BATCH_SIZE):
+            images: list[Any] = []
+            try:
+                for path in paths[start : start + self.IMAGE_BATCH_SIZE]:
+                    with image_module.open(path) as image:
+                        images.append(image.convert("RGB"))
+                inputs = processor(images=images, return_tensors="pt")
+            finally:
+                for image in images:
+                    image.close()
+            vectors.extend(self._encode("get_image_features", inputs))
+        return vectors
 
     def query_embed(self, text: str) -> list[float]:
-        model = self._load_text()
-        try:
-            values = model.query_embed(text)  # type: ignore[attr-defined]
-            vector = next(iter(values))
-        except Exception as exc:
-            raise EmbeddingModelUnavailable(
-                f"visual text encoder failed: {self.text_model_id}"
-            ) from exc
-        return list(map(float, vector))
+        _model, processor, _torch, _image = self._load()
+        vectors = self._encode("get_text_features", processor(text=[text], return_tensors="pt"))
+        if not vectors:
+            raise EmbeddingModelUnavailable(f"visual encoder returned no vector: {self.MODEL_ID}")
+        return vectors[0]

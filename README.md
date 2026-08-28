@@ -1,6 +1,6 @@
 # X Bookmark Memory
 
-X Bookmark Memory turns your X bookmarks into a private archive that an agent can search on demand. It keeps the original post data, author metadata, folders, links, media references, X Article text, and enrichment results in a local SQLite database. Downloaded media is stored by SHA-256. Optional LanceDB and FastEmbed indexing adds semantic retrieval without making the vector index the source of truth.
+X Bookmark Memory turns your X bookmarks into a private archive that an agent can search on demand. It keeps the original post data, author metadata, folders, links, media references, X Article text, and enrichment results in a local SQLite database. Downloaded media is stored by SHA-256. Optional LanceDB, FastEmbed, and local Transformers indexing adds semantic retrieval without making the vector index the source of truth.
 
 The default sync path uses [tweetxvault](https://github.com/lhl/tweetxvault). You can also import xarchive or Scrollmark JSON, or use the official X bookmarks API with your own OAuth token.
 
@@ -141,7 +141,7 @@ xbookmark search 'ways to keep an autonomous coding agent's long term context'
 xbookmark related 1234567890123456789
 ```
 
-`xbookmark search` automatically queries separate BGE text and paired CLIP visual indexes when LanceDB and FastEmbed are installed. It fuses ranks once per parent bookmark and reports `matched_modalities` plus the best `matched_media_id`; `--visual` gives visual rank twice the influence for layout, design, and inspiration requests. If optional search is absent or visual coverage is incomplete, text search still works.
+`xbookmark search` automatically queries separate BGE text and SigLIP2 visual indexes when the `search` extra is installed. It fuses ranks once per parent bookmark and reports `matched_modalities` plus the best `matched_media_id`; `--visual` gives visual rank twice the influence for layout, design, and inspiration requests. If optional search is absent or visual coverage is incomplete, text search still works.
 
 Inspect one archived bookmark with its normalized metadata, media, links, and provenance:
 
