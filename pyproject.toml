@@ -57,6 +57,7 @@ mypy_path = "src"
 module = [
   "fastembed.*",
   "faster_whisper.*",
+  "lancedb.*",
   "PIL.*",
   "pytesseract.*",
   "trafilatura.*",

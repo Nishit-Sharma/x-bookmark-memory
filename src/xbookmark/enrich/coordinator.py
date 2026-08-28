@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -13,6 +14,8 @@ from xbookmark.enrich.ocr import OCRProcessor, OCRResult
 from xbookmark.enrich.threads import build_thread_document
 from xbookmark.enrich.transcript import FasterWhisperTranscriber, TranscriptResult
 from xbookmark.enrich.vision import VisionProcessor, VisionResult
+from xbookmark.index.reindex import DocumentIndex, ReindexService
+from xbookmark.index.visual import VisualImageRecord
 from xbookmark.jobs.queue import JobQueue
 from xbookmark.jobs.worker import JobWorker, WorkerSummary
 from xbookmark.media.downloader import MediaDownloader
@@ -32,6 +35,34 @@ class AudioExtractorLike(Protocol):
     def extract(self, source: Path, destination: Path) -> Path: ...
 
 
+class VisualIndexLike(Protocol):
+    def index_images(self, images: list[VisualImageRecord]) -> int: ...
+
+    def indexed_media_ids(self) -> set[str]: ...
+
+
+@dataclass(frozen=True)
+class VisualCoverage:
+    eligible: int
+    downloaded: int
+    indexed: int
+
+    @property
+    def complete(self) -> bool:
+        return self.indexed == self.eligible
+
+
+@dataclass(frozen=True)
+class StaticImageProcessingSummary:
+    queued: int
+    claimed: int
+    completed: int
+    failed: int
+    text_indexed: int
+    coverage: VisualCoverage
+    errors: tuple[str, ...] = ()
+
+
 class EnrichmentCoordinator:
     LINK_PROCESSOR_VERSION = "link-v1"
     MEDIA_PROCESSOR_VERSION = "media-v1"
@@ -39,6 +70,7 @@ class EnrichmentCoordinator:
     OCR_PROCESSOR_VERSION = "ocr-v1"
     VISION_PROCESSOR_VERSION = "vision-v1"
     TRANSCRIPT_PROCESSOR_VERSION = "transcript-v1"
+    VISUAL_PROCESSOR_VERSION = "visual-v1"
 
     def __init__(
         self,
@@ -112,6 +144,52 @@ class EnrichmentCoordinator:
             )
         return queued
 
+    def _enqueue_image_ocr(self, media_id: str) -> int:
+        media = self.db.get_media(media_id)
+        if (
+            media is None
+            or not self._is_image(str(media["media_type"]))
+            or not media.get("file_sha256")
+            or not media.get("local_relative_path")
+            or media.get("ocr_text") is not None
+        ):
+            return 0
+        return int(
+            self.queue.enqueue(
+                f"ocr:{media_id}:{media['file_sha256']}:{self.OCR_PROCESSOR_VERSION}",
+                "ocr",
+                {"media_id": media_id},
+            )
+        )
+
+    def _is_downloaded(self, media: dict[str, Any]) -> bool:
+        if not media.get("file_sha256") or not media.get("local_relative_path"):
+            return False
+        try:
+            return self._media_path(media).is_file()
+        except (FileNotFoundError, ValueError):
+            return False
+
+    def enqueue_static_images(self) -> int:
+        queued = 0
+        for media in self.db.list_media():
+            if not self._is_image(str(media["media_type"])):
+                continue
+            media_id = str(media["media_id"])
+            if self._is_downloaded(media):
+                queued += self._enqueue_image_ocr(media_id)
+                continue
+            source_key = str(media.get("local_source_path") or media["source_url"])
+            queued += int(
+                self.queue.enqueue(
+                    f"static-image-download:{media_id}:{self._hash(source_key)}:"
+                    f"{self.MEDIA_PROCESSOR_VERSION}",
+                    "static-image-download",
+                    {"media_id": media_id},
+                )
+            )
+        return queued
+
     def enqueue_for_bookmark(self, tweet_id: str) -> int:
         detail = self.db.get_bookmark(tweet_id)
         if detail is None:
@@ -172,6 +250,22 @@ class EnrichmentCoordinator:
             asset = self.downloader.download(str(media["source_url"]))
         self.db.store_media_asset(media_id, asset)
         self._enqueue_media_text(media_id)
+
+    def _handle_static_image(self, payload: dict[str, Any]) -> None:
+        media_id = str(payload["media_id"])
+        media = self.db.get_media(media_id)
+        if media is None:
+            raise KeyError(media_id)
+        if not self._is_image(str(media["media_type"])):
+            raise ValueError(f"media is not a static image: {media_id}")
+        source_path = media.get("local_source_path")
+        asset = (
+            self.downloader.import_file(Path(str(source_path)).expanduser())
+            if source_path
+            else self.downloader.download(str(media["source_url"]))
+        )
+        self.db.store_media_asset(media_id, asset)
+        self._enqueue_image_ocr(media_id)
 
     def _handle_link(self, payload: dict[str, Any]) -> None:
         link_id = int(payload["link_id"])
@@ -304,6 +398,83 @@ class EnrichmentCoordinator:
             },
         )
         return worker.run(limit=budget)
+
+    def process_static_images(
+        self,
+        *,
+        budget: int,
+        visual_index: VisualIndexLike,
+        document_index: DocumentIndex | None = None,
+    ) -> StaticImageProcessingSummary:
+        queued = self.enqueue_static_images()
+        worker = JobWorker(
+            self.queue,
+            {
+                "static-image-download": self._handle_static_image,
+                "ocr": self._handle_ocr,
+            },
+            max_retries=1,
+        )
+        claimed = completed = failed = 0
+        while claimed < budget:
+            summary = worker.run(
+                limit=budget - claimed,
+                kinds={"static-image-download", "ocr"},
+            )
+            claimed += summary.claimed
+            completed += summary.completed
+            failed += summary.failed
+            if summary.claimed == 0:
+                break
+
+        eligible = [
+            media for media in self.db.list_media() if self._is_image(str(media["media_type"]))
+        ]
+        downloaded = [media for media in eligible if self._is_downloaded(media)]
+        records = [
+            VisualImageRecord(
+                media_id=str(media["media_id"]),
+                parent_tweet_id=str(media["tweet_id"]),
+                path=self._media_path(media),
+                source_hash=str(media["file_sha256"]),
+                processor_version=self.VISUAL_PROCESSOR_VERSION,
+            )
+            for media in downloaded
+        ]
+        errors: list[str] = []
+        indexed_ids: set[str] = set()
+        if records:
+            try:
+                visual_index.index_images(records)
+            except Exception as exc:
+                errors.append(f"visual index: {exc}")
+            try:
+                indexed_ids = visual_index.indexed_media_ids()
+            except Exception as exc:
+                if not errors:
+                    errors.append(f"visual index: {exc}")
+
+        text_indexed = 0
+        if document_index is not None:
+            try:
+                text_indexed = ReindexService(self.db, document_index).run()
+            except Exception as exc:
+                errors.append(f"text index: {exc}")
+
+        eligible_ids = {str(media["media_id"]) for media in eligible}
+        return StaticImageProcessingSummary(
+            queued=queued,
+            claimed=claimed,
+            completed=completed,
+            failed=failed,
+            text_indexed=text_indexed,
+            coverage=VisualCoverage(
+                eligible=len(eligible),
+                downloaded=len(downloaded),
+                indexed=len(eligible_ids & indexed_ids),
+            ),
+            errors=tuple(errors),
+        )
 
 
 def build_enrichment_coordinator(db: ArchiveDB, settings: Settings) -> EnrichmentCoordinator:

@@ -16,9 +16,14 @@ from xbookmark.enrich.coordinator import build_enrichment_coordinator
 from xbookmark.export.backup import create_backup, restore_backup
 from xbookmark.export.jsonl import export_jsonl
 from xbookmark.export.markdown import export_markdown
-from xbookmark.index.embeddings import FastEmbedProvider, OptionalFeatureUnavailable
+from xbookmark.index.embeddings import (
+    FastEmbedProvider,
+    FastEmbedVisualProvider,
+    OptionalFeatureUnavailable,
+)
 from xbookmark.index.hybrid import LanceHybridIndex
 from xbookmark.index.reindex import ReindexService
+from xbookmark.index.visual import LanceVisualIndex
 from xbookmark.ingest.base import BookmarkSource
 from xbookmark.ingest.official_api import OfficialXAPISource
 from xbookmark.ingest.scrollmark import ScrollmarkSource
@@ -278,6 +283,10 @@ def _hybrid_if_available(db: ArchiveDB) -> LanceHybridIndex | None:
     return _hybrid(db)
 
 
+def _visual(db: ArchiveDB) -> LanceVisualIndex:
+    return LanceVisualIndex(db.path.parent / "lancedb", FastEmbedVisualProvider())
+
+
 @app.command("reindex")
 def reindex(
     data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
@@ -336,6 +345,29 @@ def enrich(
         f"failed={summary.failed}"
     )
     db.close()
+
+
+@app.command("process-images")
+def process_images(
+    budget: Annotated[int, typer.Option("--budget", min=0)] = 100,
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    """Process archived static images once in the foreground and exit."""
+    with closing(_db(data_dir)) as db:
+        summary = build_enrichment_coordinator(db, Settings.load()).process_static_images(
+            budget=budget,
+            visual_index=_visual(db),
+            document_index=_hybrid_if_available(db),
+        )
+    status = "complete" if summary.coverage.complete else "incomplete"
+    typer.echo(
+        f"queued={summary.queued} claimed={summary.claimed} completed={summary.completed} "
+        f"failed={summary.failed} text_indexed={summary.text_indexed} "
+        f"visual_coverage={status} eligible={summary.coverage.eligible} "
+        f"downloaded={summary.coverage.downloaded} indexed={summary.coverage.indexed}"
+    )
+    for error in summary.errors:
+        typer.echo(error, err=True)
 
 
 @export_app.command("jsonl")

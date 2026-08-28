@@ -67,12 +67,23 @@ class JobQueue:
         return self._row(row)
 
     def claim(
-        self, *, limit: int, stale_after: timedelta = timedelta(minutes=15)
+        self,
+        *,
+        limit: int,
+        stale_after: timedelta = timedelta(minutes=15),
+        kinds: set[str] | None = None,
     ) -> list[JobRecord]:
-        if limit <= 0:
+        if limit <= 0 or kinds == set():
             return []
         now = _now().isoformat()
         stale_before = (_now() - stale_after).isoformat()
+        kind_filter = ""
+        parameters: list[Any] = [now]
+        if kinds is not None:
+            placeholders = ", ".join("?" for _ in kinds)
+            kind_filter = f" AND kind IN ({placeholders})"
+            parameters.extend(sorted(kinds))
+        parameters.append(limit)
         with self.db.connection:
             self.db.connection.execute(
                 "UPDATE jobs SET status='queued', available_at=?, updated_at=? "
@@ -80,13 +91,14 @@ class JobQueue:
                 (now, now, stale_before),
             )
             rows = self.db.connection.execute(
-                """
+                f"""
                 SELECT * FROM jobs
                 WHERE status = 'queued' AND available_at <= ?
+                {kind_filter}
                 ORDER BY id
                 LIMIT ?
                 """,
-                (now, limit),
+                parameters,
             ).fetchall()
             ids = [int(row["id"]) for row in rows]
             self.db.connection.executemany(
