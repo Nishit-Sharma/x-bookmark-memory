@@ -190,6 +190,37 @@ def test_tweetxvault_accepts_current_nested_export_shape(tmp_path: Path) -> None
     assert row.media[0].local_source_path == str(media)
 
 
+def test_tweetxvault_preserves_normalized_and_raw_source_alt_text() -> None:
+    payload = _payload()[0]
+    payload["media"] = [
+        {
+            "media_key": "3_direct",
+            "media_type": "photo",
+            "media_url": "https://pbs.twimg.com/media/direct.jpg",
+            "alt_text": "  Direct source alt text  ",
+        },
+        {
+            "media_key": "3_raw",
+            "media_type": "photo",
+            "media_url": "https://pbs.twimg.com/media/raw.jpg",
+        },
+    ]
+    payload["raw_json"] = {
+        "legacy": {
+            "extended_entities": {
+                "media": [{"media_key": "3_raw", "ext_alt_text": "Raw source alt text"}]
+            }
+        }
+    }
+
+    row = normalize_tweetxvault_record(payload)
+
+    assert [media.alt_text for media in row.media] == [
+        "Direct source alt text",
+        "Raw source alt text",
+    ]
+
+
 def test_tweetxvault_resolves_relative_download_paths_from_its_data_dir(tmp_path: Path) -> None:
     tweetxvault_data = tmp_path / "tweetxvault-data"
     media = tweetxvault_data / "media" / "7001" / "3_7001.jpg"

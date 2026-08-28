@@ -27,6 +27,7 @@ class SourceMedia(FrozenModel):
     width: int | None = None
     height: int | None = None
     duration_seconds: float | None = None
+    alt_text: str | None = None
     local_source_path: str | None = None
 
 
