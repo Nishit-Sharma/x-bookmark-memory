@@ -1,3 +1,4 @@
+import builtins
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -16,8 +17,22 @@ def _seed(data_dir: Path, fixture_dir: Path) -> None:
     db.close()
 
 
-def test_reindex_explains_missing_search_extra(tmp_path: Path, fixture_dir: Path) -> None:
+def _hide_fastembed(monkeypatch) -> None:
+    original_import = builtins.__import__
+
+    def missing_fastembed(name: str, *args, **kwargs):
+        if name == "fastembed":
+            raise ImportError("missing")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing_fastembed)
+
+
+def test_reindex_explains_missing_search_extra(
+    tmp_path: Path, fixture_dir: Path, monkeypatch
+) -> None:
     _seed(tmp_path, fixture_dir)
+    _hide_fastembed(monkeypatch)
 
     result = runner.invoke(app, ["reindex", "--data-dir", str(tmp_path)])
 
@@ -25,8 +40,11 @@ def test_reindex_explains_missing_search_extra(tmp_path: Path, fixture_dir: Path
     assert "semantic search is unavailable" in result.output
 
 
-def test_related_explains_missing_search_extra(tmp_path: Path, fixture_dir: Path) -> None:
+def test_related_explains_missing_search_extra(
+    tmp_path: Path, fixture_dir: Path, monkeypatch
+) -> None:
     _seed(tmp_path, fixture_dir)
+    _hide_fastembed(monkeypatch)
 
     result = runner.invoke(app, ["related", "1001", "--data-dir", str(tmp_path)])
 

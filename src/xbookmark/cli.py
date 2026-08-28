@@ -298,6 +298,7 @@ def _hybrid_if_available(db: ArchiveDB) -> LanceHybridIndex | None:
 def _visual(db: ArchiveDB) -> LanceVisualIndex:
     return LanceVisualIndex(db.path.parent / "lancedb", FastEmbedVisualProvider())
 
+
 def _visual_if_available(db: ArchiveDB) -> LanceVisualIndex | None:
     if find_spec("lancedb") is None or find_spec("fastembed") is None:
         return None
