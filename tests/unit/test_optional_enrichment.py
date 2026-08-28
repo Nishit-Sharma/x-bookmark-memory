@@ -3,10 +3,16 @@ from pathlib import Path
 import httpx
 import pytest
 
+from xbookmark.config import Settings
 from xbookmark.enrich.ocr import OCRProcessor
 from xbookmark.enrich.transcript import FasterWhisperTranscriber
-from xbookmark.enrich.vision import OpenAIVisionProvider, VisionProcessor
+from xbookmark.enrich.vision import (
+    OpenAIVisionProvider,
+    VisionProcessor,
+    build_vision_processor,
+)
 from xbookmark.index.embeddings import OptionalFeatureUnavailable
+from xbookmark.media.ffmpeg import FFmpegAudioExtractor
 
 
 def test_ocr_reports_missing_tesseract(tmp_path: Path, monkeypatch) -> None:
@@ -68,8 +74,6 @@ def test_openai_vision_provider_uses_responses_api_and_parses_output(tmp_path: P
 
     assert provider.describe(image) == "A system diagram."
 
-from xbookmark.media.ffmpeg import FFmpegAudioExtractor
-
 
 def test_ffmpeg_extractor_reports_missing_binary(tmp_path: Path, monkeypatch) -> None:
     source = tmp_path / "video.mp4"
@@ -79,8 +83,21 @@ def test_ffmpeg_extractor_reports_missing_binary(tmp_path: Path, monkeypatch) ->
     with pytest.raises(OptionalFeatureUnavailable, match="audio extraction"):
         FFmpegAudioExtractor().extract(source, tmp_path / "audio.wav")
 
-from xbookmark.config import Settings
-from xbookmark.enrich.vision import build_vision_processor
+
+def test_ffmpeg_extractor_has_a_process_timeout(tmp_path: Path, monkeypatch) -> None:
+    source = tmp_path / "video.mp4"
+    source.write_bytes(b"fixture")
+    calls: list[float] = []
+    monkeypatch.setattr("xbookmark.media.ffmpeg.shutil.which", lambda _name: "/bin/ffmpeg")
+
+    def fake_run(*_args, timeout, **_kwargs):
+        calls.append(timeout)
+
+    monkeypatch.setattr("xbookmark.media.ffmpeg.subprocess.run", fake_run)
+
+    FFmpegAudioExtractor(timeout_seconds=12).extract(source, tmp_path / "audio.wav")
+
+    assert calls == [12]
 
 
 def test_vision_factory_is_off_by_default(monkeypatch) -> None:

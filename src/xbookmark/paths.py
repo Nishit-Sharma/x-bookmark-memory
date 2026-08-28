@@ -24,7 +24,7 @@ class ArchivePaths:
         return self.data_dir / "media"
 
     @classmethod
-    def defaults(cls) -> "ArchivePaths":
+    def defaults(cls) -> ArchivePaths:
         return cls(
             data_dir=Path(user_data_dir("x-bookmark-memory", appauthor=False)),
             config_path=Path(user_config_dir("x-bookmark-memory", appauthor=False)) / "config.toml",

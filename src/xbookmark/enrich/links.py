@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from html import unescape
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
 
 import httpx
 
@@ -16,6 +16,13 @@ Resolver = Callable[[str], list[str]]
 
 class UnsafeURL(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class PublicHTTPTarget:
+    url: str
+    host_header: str
+    sni_hostname: str
 
 
 @dataclass(frozen=True)
@@ -34,7 +41,7 @@ class ExtractedPage:
 
 def socket_resolver(hostname: str) -> list[str]:
     results = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
-    return list(dict.fromkeys(item[4][0] for item in results))
+    return list(dict.fromkeys(str(item[4][0]) for item in results))
 
 
 def _is_globally_routable(address: str) -> bool:
@@ -64,6 +71,25 @@ def assert_public_http_url(url: str, resolver: Resolver = socket_resolver) -> No
     for address in addresses:
         if not _is_globally_routable(address):
             raise UnsafeURL(f"non-public target is not allowed: {address}")
+
+
+def resolve_public_http_target(url: str, resolver: Resolver = socket_resolver) -> PublicHTTPTarget:
+    assert_public_http_url(url, resolver=resolver)
+    parsed = urlsplit(url)
+    assert parsed.hostname is not None
+    addresses = resolver(parsed.hostname)
+    address = next((item for item in addresses if _is_globally_routable(item)), None)
+    if address is None:
+        raise UnsafeURL("hostname did not resolve to a public address")
+    host = f"[{address}]" if ipaddress.ip_address(address).version == 6 else address
+    if parsed.port is not None:
+        host = f"{host}:{parsed.port}"
+    pinned = urlunsplit((parsed.scheme, host, parsed.path, parsed.query, parsed.fragment))
+    return PublicHTTPTarget(
+        url=pinned,
+        host_header=parsed.netloc,
+        sni_hostname=parsed.hostname,
+    )
 
 
 class _ReadableHTML(HTMLParser):
@@ -179,20 +205,26 @@ class LinkExtractor:
             trafilatura = None
         if trafilatura is not None:
             try:
-                text = trafilatura.extract(
-                    html,
-                    output_format="txt",
-                    include_links=True,
-                    include_images=False,
-                    favor_precision=True,
-                ) or ""
-                markdown = trafilatura.extract(
-                    html,
-                    output_format="markdown",
-                    include_links=True,
-                    include_images=False,
-                    favor_precision=True,
-                ) or ""
+                text = (
+                    trafilatura.extract(
+                        html,
+                        output_format="txt",
+                        include_links=True,
+                        include_images=False,
+                        favor_precision=True,
+                    )
+                    or ""
+                )
+                markdown = (
+                    trafilatura.extract(
+                        html,
+                        output_format="markdown",
+                        include_links=True,
+                        include_images=False,
+                        favor_precision=True,
+                    )
+                    or ""
+                )
                 metadata = trafilatura.extract_metadata(html)
                 if metadata:
                     title = getattr(metadata, "title", None)
@@ -223,8 +255,16 @@ class LinkExtractor:
         assert_public_http_url(current, resolver=self.resolver)
         with httpx.Client(timeout=self.timeout_seconds, follow_redirects=False) as client:
             for _ in range(self.max_redirects + 1):
-                assert_public_http_url(current, resolver=self.resolver)
-                with client.stream("GET", current, headers={"User-Agent": "x-bookmark-memory/0.1"}) as response:
+                target = resolve_public_http_target(current, resolver=self.resolver)
+                with client.stream(
+                    "GET",
+                    target.url,
+                    headers={
+                        "Host": target.host_header,
+                        "User-Agent": "x-bookmark-memory/0.1",
+                    },
+                    extensions={"sni_hostname": target.sni_hostname},
+                ) as response:
                     if response.is_redirect:
                         location = response.headers.get("location")
                         if not location:
@@ -244,6 +284,6 @@ class LinkExtractor:
                         b"".join(chunks),
                         content_type=response.headers.get("content-type"),
                         status=response.status_code,
-                        resolved_url=str(response.url),
+                        resolved_url=current,
                     )
         raise ValueError("linked page exceeded configured redirect limit")

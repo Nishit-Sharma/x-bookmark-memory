@@ -1,16 +1,23 @@
 from __future__ import annotations
 
 import json
-from contextlib import nullcontext
 import sqlite3
 import zlib
 from collections.abc import Iterator
+from contextlib import nullcontext, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from xbookmark.models import DocumentRecord, SearchQuery, SearchResult, SourceBookmark, UpsertResult
+from xbookmark.models import (
+    DocumentRecord,
+    SearchQuery,
+    SearchResult,
+    SourceBookmark,
+    SourceCursor,
+    UpsertResult,
+)
 from xbookmark.provenance import canonical_json_bytes, canonical_json_hash
 
 
@@ -25,7 +32,7 @@ class ArchiveDB:
         self.connection.row_factory = sqlite3.Row
 
     @classmethod
-    def open(cls, path: Path) -> "ArchiveDB":
+    def open(cls, path: Path) -> ArchiveDB:
         path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(path)
         conn.execute("PRAGMA foreign_keys = ON")
@@ -165,7 +172,8 @@ class ArchiveDB:
             CREATE INDEX IF NOT EXISTS idx_media_tweet ON media(tweet_id);
             """
         )
-        try:
+        # Some custom SQLite builds omit FTS5. Exact search falls back to LIKE.
+        with suppress(sqlite3.OperationalError):
             self.connection.executescript(
                 """
                 CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts
@@ -190,9 +198,6 @@ class ArchiveDB:
                 );
                 """
             )
-        except sqlite3.OperationalError:
-            # Some custom SQLite builds omit FTS5. Exact search falls back to LIKE.
-            pass
         self.connection.commit()
 
     def close(self) -> None:
@@ -240,11 +245,18 @@ class ArchiveDB:
     ) -> UpsertResult:
         now = _utcnow()
         existing = self.connection.execute(
-            "SELECT raw_record_id FROM bookmarks WHERE tweet_id = ?", (bookmark.tweet_id,)
+            "SELECT raw_record_id, source_revision FROM bookmarks WHERE tweet_id = ?",
+            (bookmark.tweet_id,),
         ).fetchone()
         transaction = self.connection if commit else nullcontext()
         with transaction:
             raw_record_id = self._store_raw(bookmark)
+            if (
+                existing is not None
+                and int(existing["raw_record_id"]) == raw_record_id
+                and existing["source_revision"] == bookmark.source_revision
+            ):
+                return UpsertResult(inserted=False, updated=False, raw_record_id=raw_record_id)
             self.connection.execute(
                 """
                 INSERT INTO authors
@@ -337,7 +349,10 @@ class ArchiveDB:
                         width=excluded.width,
                         height=excluded.height,
                         duration_seconds=excluded.duration_seconds,
-                        local_source_path=COALESCE(excluded.local_source_path, media.local_source_path),
+                        local_source_path=COALESCE(
+                            excluded.local_source_path,
+                            media.local_source_path
+                        ),
                         updated_at=excluded.updated_at
                     """,
                     (
@@ -377,7 +392,10 @@ class ArchiveDB:
                     text=excluded.text,
                     provenance_json=excluded.provenance_json,
                     content_hash=excluded.content_hash,
-                    dirty=CASE WHEN documents.content_hash != excluded.content_hash THEN 1 ELSE documents.dirty END,
+                    dirty=CASE
+                        WHEN documents.content_hash != excluded.content_hash THEN 1
+                        ELSE documents.dirty
+                    END,
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -416,12 +434,11 @@ class ArchiveDB:
                         content_hash=article_hash,
                         commit=False,
                     )
-        return UpsertResult(inserted=existing is None, updated=existing is not None, raw_record_id=raw_record_id)
+        return UpsertResult(
+            inserted=existing is None, updated=existing is not None, raw_record_id=raw_record_id
+        )
 
-
-    def get_source_checkpoint(self, source_adapter: str) -> "SourceCursor | None":
-        from xbookmark.models import SourceCursor
-
+    def get_source_checkpoint(self, source_adapter: str) -> SourceCursor | None:
         row = self.connection.execute(
             "SELECT cursor_value FROM source_checkpoints WHERE source_adapter = ?",
             (source_adapter,),
@@ -431,7 +448,7 @@ class ArchiveDB:
         return SourceCursor(value=str(row["cursor_value"]))
 
     def set_source_checkpoint(
-        self, source_adapter: str, cursor: "SourceCursor | None", *, commit: bool = True
+        self, source_adapter: str, cursor: SourceCursor | None, *, commit: bool = True
     ) -> None:
         transaction = self.connection if commit else nullcontext()
         with transaction:
@@ -462,11 +479,22 @@ class ArchiveDB:
         collections = [
             str(item["name"])
             for item in self.connection.execute(
-                "SELECT name FROM bookmark_collections WHERE tweet_id = ? ORDER BY name", (tweet_id,)
+                "SELECT name FROM bookmark_collections WHERE tweet_id = ? ORDER BY name",
+                (tweet_id,),
             ).fetchall()
         ]
-        media = [dict(item) for item in self.connection.execute("SELECT * FROM media WHERE tweet_id = ?", (tweet_id,))]
-        links = [dict(item) for item in self.connection.execute("SELECT * FROM links WHERE tweet_id = ?", (tweet_id,))]
+        media = [
+            dict(item)
+            for item in self.connection.execute(
+                "SELECT * FROM media WHERE tweet_id = ?", (tweet_id,)
+            )
+        ]
+        links = [
+            dict(item)
+            for item in self.connection.execute(
+                "SELECT * FROM links WHERE tweet_id = ?", (tweet_id,)
+            )
+        ]
         payload = json.loads(zlib.decompress(row["payload_zlib"]).decode("utf-8"))
         return {
             "tweet_id": row["tweet_id"],
@@ -503,7 +531,8 @@ class ArchiveDB:
             params.append(query.from_username)
         if query.folder:
             clauses.append(
-                "EXISTS (SELECT 1 FROM bookmark_collections c WHERE c.tweet_id=b.tweet_id AND LOWER(c.name)=LOWER(?))"
+                "EXISTS (SELECT 1 FROM bookmark_collections c "
+                "WHERE c.tweet_id=b.tweet_id AND LOWER(c.name)=LOWER(?))"
             )
             params.append(query.folder)
         if query.has_media:
@@ -512,7 +541,8 @@ class ArchiveDB:
             clauses.append("EXISTS (SELECT 1 FROM links l WHERE l.tweet_id=b.tweet_id)")
         if query.domain:
             clauses.append(
-                "EXISTS (SELECT 1 FROM links l WHERE l.tweet_id=b.tweet_id AND LOWER(l.original_url) LIKE ?)"
+                "EXISTS (SELECT 1 FROM links l "
+                "WHERE l.tweet_id=b.tweet_id AND LOWER(l.original_url) LIKE ?)"
             )
             params.append(f"%://{query.domain.lower()}%")
         if query.after:
@@ -529,8 +559,14 @@ class ArchiveDB:
                    (SELECT COUNT(*) FROM media m WHERE m.tweet_id=b.tweet_id) AS media_count
             FROM bookmarks b
             JOIN authors a ON a.author_id=b.author_id
-            WHERE {' AND '.join(clauses)}
-            ORDER BY COALESCE(b.first_bookmarked_at, b.created_at) DESC
+            WHERE {" AND ".join(clauses)}
+            ORDER BY
+                CASE
+                    WHEN b.source_adapter = 'tweetxvault'
+                         AND b.source_revision GLOB '[0-9]*'
+                    THEN CAST(b.source_revision AS INTEGER)
+                END DESC,
+                COALESCE(b.first_bookmarked_at, b.created_at) DESC
             LIMIT ?
             """,
             params,
@@ -547,7 +583,11 @@ class ArchiveDB:
                     if (host := urlparse(str(item["original_url"])).hostname) is not None
                 )
             )
-            saved = datetime.fromisoformat(row["first_bookmarked_at"]) if row["first_bookmarked_at"] else None
+            saved = (
+                datetime.fromisoformat(row["first_bookmarked_at"])
+                if row["first_bookmarked_at"]
+                else None
+            )
             output.append(
                 SearchResult(
                     tweet_id=str(row["tweet_id"]),
@@ -563,7 +603,6 @@ class ArchiveDB:
                 )
             )
         return output
-
 
     def _search_documents(self, query: SearchQuery, limit: int) -> list[SearchResult]:
         metadata_clauses = ["b.is_deleted_upstream = 0"]
@@ -609,7 +648,7 @@ class ArchiveDB:
                 FROM documents_fts f
                 JOIN bookmarks b ON b.tweet_id=f.parent_tweet_id
                 JOIN authors a ON a.author_id=b.author_id
-                WHERE documents_fts MATCH ? AND {' AND '.join(metadata_clauses)}
+                WHERE documents_fts MATCH ? AND {" AND ".join(metadata_clauses)}
                 ORDER BY score, f.document_id
                 LIMIT ?
                 """,
@@ -630,7 +669,7 @@ class ArchiveDB:
                 FROM documents d
                 JOIN bookmarks b ON b.tweet_id=d.parent_tweet_id
                 JOIN authors a ON a.author_id=b.author_id
-                WHERE {' AND '.join(fallback_clauses)}
+                WHERE {" AND ".join(fallback_clauses)}
                 ORDER BY d.updated_at DESC
                 LIMIT ?
                 """,
@@ -656,7 +695,6 @@ class ArchiveDB:
             if len(output) >= limit:
                 break
         return output
-
 
     def search_result_for_tweet(
         self,
@@ -714,7 +752,8 @@ class ArchiveDB:
 
     def get_thread(self, tweet_id: str) -> list[dict[str, Any]]:
         seed = self.connection.execute(
-            "SELECT COALESCE(conversation_id, tweet_id) AS conversation_id FROM bookmarks WHERE tweet_id = ?",
+            "SELECT COALESCE(conversation_id, tweet_id) AS conversation_id "
+            "FROM bookmarks WHERE tweet_id = ?",
             (tweet_id,),
         ).fetchone()
         if seed is None:
@@ -762,7 +801,9 @@ class ArchiveDB:
         return [dict(row) for row in rows]
 
     def list_bookmark_ids(self) -> list[str]:
-        rows = self.connection.execute("SELECT tweet_id FROM bookmarks ORDER BY tweet_id").fetchall()
+        rows = self.connection.execute(
+            "SELECT tweet_id FROM bookmarks ORDER BY tweet_id"
+        ).fetchall()
         return [str(row["tweet_id"]) for row in rows]
 
     def get_link(self, link_id: int) -> dict[str, Any] | None:
@@ -817,12 +858,21 @@ class ArchiveDB:
                     text=excluded.text,
                     provenance_json=excluded.provenance_json,
                     content_hash=excluded.content_hash,
-                    dirty=CASE WHEN documents.content_hash != excluded.content_hash THEN 1 ELSE documents.dirty END,
+                    dirty=CASE
+                        WHEN documents.content_hash != excluded.content_hash THEN 1
+                        ELSE documents.dirty
+                    END,
                     updated_at=excluded.updated_at
                 """,
                 (
-                    document_id, parent_tweet_id, kind, text, json.dumps(provenance, sort_keys=True),
-                    content_hash, now, now,
+                    document_id,
+                    parent_tweet_id,
+                    kind,
+                    text,
+                    json.dumps(provenance, sort_keys=True),
+                    content_hash,
+                    now,
+                    now,
                 ),
             )
 
@@ -841,8 +891,17 @@ class ArchiveDB:
                     content_hash=? WHERE id=?
                 """,
                 (
-                    page.resolved_url, page.http_status, page.content_type, page.title, page.author,
-                    page.publication_date, page.markdown, page.text, now, page.content_hash, link_id,
+                    page.resolved_url,
+                    page.http_status,
+                    page.content_type,
+                    page.title,
+                    page.author,
+                    page.publication_date,
+                    page.markdown,
+                    page.text,
+                    now,
+                    page.content_hash,
+                    link_id,
                 ),
             )
         self.upsert_document(

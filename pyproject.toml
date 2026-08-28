@@ -19,16 +19,16 @@ dependencies = [
 search = ["lancedb>=0.34,<1", "fastembed>=0.4,<1"]
 enrich = ["trafilatura>=1.12,<3", "pillow>=10,<13", "pytesseract>=0.3,<1"]
 transcribe = ["faster-whisper>=1,<2"]
-mcp = ["mcp>=2,<3"]
 dev = ["pytest>=8,<9", "pytest-asyncio>=0.24,<1", "ruff>=0.8,<1", "mypy>=1.13,<2", "build>=1.2,<2"]
 all = [
   "lancedb>=0.34,<1", "fastembed>=0.4,<1",
   "trafilatura>=1.12,<3", "pillow>=10,<13", "pytesseract>=0.3,<1",
-  "faster-whisper>=1,<2", "mcp>=2,<3"
+  "faster-whisper>=1,<2"
 ]
 
 [project.scripts]
 xbookmark = "xbookmark.cli:app"
+tweetxvault-helium = "xbookmark.helium:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -52,3 +52,13 @@ python_version = "3.12"
 strict = true
 packages = ["xbookmark"]
 mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = [
+  "fastembed.*",
+  "faster_whisper.*",
+  "PIL.*",
+  "pytesseract.*",
+  "trafilatura.*",
+]
+ignore_missing_imports = true

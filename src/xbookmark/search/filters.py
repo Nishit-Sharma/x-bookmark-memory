@@ -16,7 +16,11 @@ def _date(value: str) -> date | None:
 def parse_query(raw: str) -> SearchQuery:
     free: list[str] = []
     values: dict[str, object] = {}
-    for token in shlex.split(raw):
+    try:
+        tokens = shlex.split(raw)
+    except ValueError:
+        tokens = raw.split()
+    for token in tokens:
         if token.startswith("from:") and len(token) > 5:
             values["from_username"] = token[5:].lstrip("@")
         elif token.startswith("domain:") and len(token) > 7:

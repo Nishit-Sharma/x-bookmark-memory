@@ -2,12 +2,14 @@ import json
 from pathlib import Path
 
 from xbookmark.db import ArchiveDB
-from xbookmark.export.jsonl import export_jsonl
+from xbookmark.export.jsonl import export_jsonl, portable_bookmark
 from xbookmark.export.markdown import export_markdown
 from xbookmark.ingest.xarchive import XArchiveSource
 
 
-def test_jsonl_and_markdown_exports_include_normalized_bookmark_data(tmp_path: Path, fixture_dir: Path) -> None:
+def test_jsonl_and_markdown_exports_include_normalized_bookmark_data(
+    tmp_path: Path, fixture_dir: Path
+) -> None:
     db = ArchiveDB.open(tmp_path / "archive.sqlite3")
     for bookmark in XArchiveSource(fixture_dir / "xarchive.json").iter_bookmarks(None):
         db.upsert_source_bookmark(bookmark)
@@ -24,3 +26,22 @@ def test_jsonl_and_markdown_exports_include_normalized_bookmark_data(tmp_path: P
     assert len(files) == 3
     assert any("alice" in file.read_text(encoding="utf-8").lower() for file in files)
     db.close()
+
+
+def test_portable_export_recursively_redacts_secrets() -> None:
+    detail = {
+        "raw_payload": {
+            "auth_token": "secret",
+            "nested": {
+                "url": "https://example.com/file?x=1&X-Amz-Signature=secret",
+                "password": "secret",
+            },
+        },
+        "media": [],
+    }
+
+    exported = portable_bookmark(detail)
+
+    assert exported["raw_payload"]["auth_token"] == "[redacted]"
+    assert exported["raw_payload"]["nested"]["password"] == "[redacted]"
+    assert exported["raw_payload"]["nested"]["url"] == "https://example.com/file?x=1"

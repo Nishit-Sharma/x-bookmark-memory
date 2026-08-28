@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -121,15 +122,16 @@ class LanceHybridIndex(HybridIndexBackend):
         except Exception:
             table = db.create_table(self.TABLE_NAME, data=rows)
         else:
-            table.merge_insert("document_id").when_matched_update_all().when_not_matched_insert_all().execute(
-                rows
-            )
-        try:
+            table.merge_insert(
+                "document_id"
+            ).when_matched_update_all().when_not_matched_insert_all().execute(rows)
+        # Tiny tables and older LanceDB builds can search without a persistent FTS index.
+        with suppress(Exception):
             table.create_fts_index("text", replace=True)
-        except Exception:
-            # Tiny tables and older LanceDB builds can search without a persistent FTS index.
-            pass
         return len(documents)
+
+    def is_available(self) -> bool:
+        return self._open_table() is not None
 
     def search(self, query: SearchQuery, limit: int) -> list[IndexHit]:
         if not query.text.strip():
@@ -160,7 +162,9 @@ class LanceHybridIndex(HybridIndexBackend):
             keyword = []
 
         query_vector = self.embeddings.query_embed(query.text)
-        dense_rows = table.search(query_vector, query_type="vector").limit(candidate_limit).to_list()
+        dense_rows = (
+            table.search(query_vector, query_type="vector").limit(candidate_limit).to_list()
+        )
         dense = [
             IndexHit(
                 document_id=str(row["document_id"]),

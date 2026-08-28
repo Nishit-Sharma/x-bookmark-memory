@@ -9,7 +9,7 @@ X Bookmark Memory keeps the durable archive separate from X-specific ingestion a
 3. `EnrichmentCoordinator` queues media downloads, linked-page extraction, thread documents, OCR, image descriptions, and transcripts. Job keys include input identity and processor version, so reruns do not duplicate work.
 4. Every searchable unit becomes a row in `documents`. Tweet text, linked pages, threads, OCR, vision descriptions, and transcripts remain separate documents with provenance.
 5. `ReindexService` sends dirty documents to the optional LanceDB index. FastEmbed provides local dense vectors. Search fuses keyword and dense ranks while SQLite remains canonical.
-6. `BookmarkTools` exposes read-only retrieval methods through MCP. The MCP process has no archive mutation tools.
+6. The `x-bookmarks` skill invokes `xbookmark recall` for a foreground sync and query, then exits.
 
 ## Storage
 
@@ -21,4 +21,4 @@ This division matters when X changes. Replacing an ingestion adapter does not ch
 
 Local OCR and transcription do not send bookmark content to an external service. External image description is disabled by default and requires `allow_external_vision = true` plus an API key supplied through the environment. The archive records the provider, model, and input content hash for external descriptions.
 
-Linked-page and media fetchers reject non-public targets and enforce size limits. MCP has no public HTTP transport in the first release. Backups redact config keys that look like credentials unless `--include-secrets` is explicitly supplied.
+Linked-page and media fetchers reject non-public targets and enforce size limits. The agent workflow starts no server or scheduler. Backups redact config keys that look like credentials unless `--include-secrets` is explicitly supplied.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from xbookmark.db import ArchiveDB
+from xbookmark.index.embeddings import OptionalFeatureUnavailable
 from xbookmark.index.fts import exact_search
 from xbookmark.index.hybrid import HybridSearchBackend
 from xbookmark.models import SearchQuery, SearchResult
@@ -21,47 +22,20 @@ class SearchService:
         if self.hybrid_index is None or not parsed.text:
             return exact_search(self.db, parsed, limit=limit)
 
+        exact_hits = exact_search(self.db, parsed, limit=limit)
         hits = self.hybrid_index.search(parsed, limit=max(limit * 4, 20))
         if not hits:
-            return exact_search(self.db, parsed, limit=limit)
+            return exact_hits
 
-        allowed_tweet_ids: set[str] | None = None
-        if any(
-            value is not None
-            for value in (
-                parsed.from_username,
-                parsed.domain,
-                parsed.folder,
-                parsed.has_media,
-                parsed.has_link,
-                parsed.after,
-                parsed.before,
-            )
-        ):
-            filter_query = SearchQuery(
-                text="",
-                from_username=parsed.from_username,
-                domain=parsed.domain,
-                folder=parsed.folder,
-                has_media=parsed.has_media,
-                has_link=parsed.has_link,
-                kind=None,
-                after=parsed.after,
-                before=parsed.before,
-            )
-            allowed_tweet_ids = {
-                result.tweet_id for result in self.db.search(filter_query, limit=100_000)
-            }
-
-        output: list[SearchResult] = []
-        seen: set[str] = set()
+        output = list(exact_hits)
+        seen = {result.tweet_id for result in exact_hits}
         for hit in hits:
+            if len(output) >= limit:
+                break
             if parsed.kind is not None and hit.kind != parsed.kind:
                 continue
             tweet_id = hit.parent_tweet_id
             if not tweet_id or tweet_id in seen:
-                continue
-            if allowed_tweet_ids is not None and tweet_id not in allowed_tweet_ids:
                 continue
             result = self.db.search_result_for_tweet(
                 tweet_id,
@@ -73,18 +47,45 @@ class SearchService:
             )
             if result is None:
                 continue
+            if not self._matches_filters(result, parsed):
+                continue
             seen.add(tweet_id)
             output.append(result)
             if len(output) >= limit:
                 break
         return output
 
+    def _matches_filters(self, result: SearchResult, query: SearchQuery) -> bool:
+        if query.from_username and result.author_username.lower() != query.from_username.lower():
+            return False
+        if query.has_media and result.media_count == 0:
+            return False
+        if query.has_link and not result.linked_domains:
+            return False
+        if query.domain:
+            domain = query.domain.lower()
+            if not any(
+                item.lower() == domain or item.lower().endswith(f".{domain}")
+                for item in result.linked_domains
+            ):
+                return False
+        if query.after and (result.saved_at is None or result.saved_at.date() <= query.after):
+            return False
+        if query.before and (result.saved_at is None or result.saved_at.date() >= query.before):
+            return False
+        if query.folder:
+            detail = self.db.get_bookmark(result.tweet_id)
+            collections = detail.get("collections", []) if detail else []
+            if not any(str(item).lower() == query.folder.lower() for item in collections):
+                return False
+        return True
+
     def related(self, tweet_id: str, limit: int = 20) -> list[SearchResult]:
-        if self.hybrid_index is None:
-            return []
         detail = self.db.get_bookmark(tweet_id)
         if detail is None:
-            return []
+            raise KeyError(tweet_id)
+        if self.hybrid_index is None:
+            raise OptionalFeatureUnavailable("semantic related search", extra="search")
         parsed = SearchQuery(text=str(detail["text"]))
         hits = self.hybrid_index.search(parsed, limit=max(limit * 4, 20))
         output: list[SearchResult] = []

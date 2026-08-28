@@ -4,7 +4,7 @@
 
 Build a local-first archive of a user's X bookmarks that an AI agent can search as personal research memory.
 
-The system must preserve the original bookmark data, copy media to local storage, extract useful text from linked pages and media, build keyword and semantic indexes, and expose read-only search tools over MCP. A sync job must be safe to run repeatedly.
+The system must preserve the original bookmark data, copy media to local storage, extract useful text from linked pages and media, build keyword and semantic indexes, and expose read-only search through an on-demand agent skill. A sync job must be safe to run repeatedly.
 
 The system must not depend on one X ingestion method. X changes its web API often. Ingestion is an adapter boundary so the rest of the product keeps working if one source breaks.
 
@@ -28,9 +28,8 @@ It includes:
 - dense embeddings
 - keyword search
 - hybrid ranking
-- MCP tools for agents
-- a CLI for sync, import, search, inspect, reindex, enrich, and doctor commands
-- scheduled sync through cron, launchd, systemd, or a container scheduler
+- an on-demand agent skill that syncs before retrieval and exits afterward
+- a CLI for recall, sync, import, search, inspect, reindex, enrich, and doctor commands
 - export and backup commands
 
 The first release does not include a multi-user web app, public hosting, social features, or write access to X.
@@ -45,7 +44,6 @@ Use these components:
 - Pydantic v2 for domain models and settings
 - SQLite for canonical metadata, job state, and provenance
 - LanceDB for dense vectors and full-text search
-- FastMCP from the Python MCP SDK for the agent server
 - HTTPX for HTTP requests
 - Trafilatura for linked-page text extraction
 - Playwright only as a fallback for pages that need JavaScript
@@ -102,14 +100,9 @@ x-bookmark-memory/
       query.py
       filters.py
       service.py
-    mcp/
-      server.py
-      tools.py
-      resources.py
     jobs/
       queue.py
       worker.py
-      scheduler.py
     export/
       jsonl.py
       markdown.py
@@ -120,7 +113,10 @@ x-bookmark-memory/
     integration/
   scripts/
     install-local.sh
-    install-service.sh
+    install-agent.sh
+  skills/
+    x-bookmarks/
+      SKILL.md
   docs/
     architecture.md
     operations.md
@@ -267,7 +263,7 @@ class BookmarkSource(Protocol):
 
 ### tweetxvault adapter
 
-Use tweetxvault as the default continuous source because it already handles authenticated X bookmark retrieval and media download behavior.
+Use tweetxvault as the default on-demand source because it already handles authenticated X bookmark retrieval and media download behavior.
 
 The adapter must not import tweetxvault internals that are not part of its public interface. Prefer its export or CLI boundary. If the installed version exposes only its database, isolate that compatibility code inside `ingest/tweetxvault.py` and record the supported version range.
 
@@ -389,53 +385,13 @@ Support:
 
 The free-text remainder goes through hybrid search.
 
-## MCP server
-
-Expose read-only MCP tools.
-
-### `search_bookmarks`
-
-Inputs:
-
-- query
-- limit
-- optional filters
-- include_children flag
-
-Return compact ranked results with tweet text, author, URL, saved date, matched document snippet, score details, media summary, and linked domains.
-
-### `get_bookmark`
-
-Return the complete normalized bookmark, its author, collections, links, media, quoted tweet, thread context, and provenance.
-
-### `get_thread`
-
-Return known posts from the same conversation in order.
-
-### `search_authors`
-
-Search usernames, display names, and bios.
-
-### `search_linked_content`
-
-Search only linked-page documents.
-
-### `get_media_text`
-
-Return OCR, vision description, and transcript for a media item. Do not stream binary media through MCP by default.
-
-### `find_related`
-
-Given a tweet ID, return semantically related bookmarks based on the tweet, child documents, and shared domains.
-
-MCP tools never modify the archive.
-
 ## CLI
 
 The CLI commands are:
 
 ```text
 xbookmark init
+xbookmark recall <query>
 xbookmark sync
 xbookmark import xarchive <file>
 xbookmark import scrollmark <file>
@@ -448,11 +404,10 @@ xbookmark export jsonl <path>
 xbookmark export markdown <path>
 xbookmark backup <path>
 xbookmark restore <path>
-xbookmark mcp
 xbookmark doctor
 ```
 
-`doctor` checks writable paths, SQLite integrity, LanceDB health, optional binaries, embedding model availability, source configuration, and MCP startup.
+`doctor` checks writable paths, SQLite integrity, LanceDB health, optional binaries, embedding model availability, and source configuration.
 
 ## Configuration
 
@@ -486,26 +441,15 @@ Important settings include:
 - whether external vision is allowed
 - log level
 
-## Scheduling
+## On-demand lifecycle
 
-Provide scheduling helpers rather than hiding a scheduler inside the long-running MCP process.
+The agent skill runs `xbookmark recall <query>` once per bookmark-related
+request. The command performs a foreground sync, searches only after a
+successful sync, prints results, and exits. It must not install or start cron,
+launchd, systemd, Docker daemons, or a server.
 
-Recommended local schedule:
-
-```text
-xbookmark sync --enrich-budget 100
-```
-
-Run it every three hours.
-
-Ship examples for:
-
-- cron on Linux
-- systemd timer on Linux
-- launchd on macOS
-- Docker Compose with a small scheduler container
-
-The sync command uses a process lock. Concurrent sync runs exit cleanly instead of writing at the same time.
+The sync command uses a process lock. Concurrent sync runs exit cleanly instead
+of writing at the same time.
 
 ## Security and privacy
 
@@ -513,7 +457,6 @@ Treat the archive as private data.
 
 Requirements:
 
-- bind MCP transport to localhost by default
 - no public HTTP server in the first release
 - no analytics or telemetry
 - never log OAuth tokens, cookies, signed media URLs, or full raw payloads at normal log levels
@@ -570,7 +513,7 @@ If LanceDB indexing fails after SQLite commits, mark the affected documents dirt
 
 If enrichment fails, tweet text remains searchable.
 
-If the active X source breaks, existing data and MCP search continue to work. The user can import a JSON export or switch adapters without rebuilding the archive.
+If the active X source breaks, existing local search continues to work. The user can import a JSON export or switch adapters without rebuilding the archive.
 
 ## Testing
 
@@ -601,7 +544,7 @@ Cover:
 - OCR a small fixture when Tesseract is available
 - transcribe a tiny audio fixture when ffmpeg and faster-whisper are available
 - index documents and retrieve expected hybrid results
-- start the MCP server and call every read-only tool
+- exercise the search and detail CLI paths directly
 - simulate a failed sync before checkpoint commit and confirm safe resume
 - build a backup, restore it into a temporary directory, and compare hashes
 
@@ -614,9 +557,9 @@ A local acceptance script must:
 3. enrich the corpus
 4. run a semantic query whose answer does not share exact keywords with the target tweet
 5. confirm the target appears near the top
-6. start MCP
-7. call `search_bookmarks`
-8. call `get_bookmark` on the returned result
+6. run the foreground recall path
+7. call `xbookmark search` directly
+8. call `xbookmark show` on the returned result
 9. verify the media and linked-page enrichment are present
 
 ## Definition of done
@@ -633,7 +576,7 @@ The build is complete when all of these statements are true:
 - linked pages can be extracted and searched
 - OCR and transcription work when their local dependencies are installed
 - hybrid search returns keyword and semantic matches
-- the MCP server exposes the documented tools and is read-only
+- the agent skill syncs, searches, and exits without a background process
 - the acceptance script passes
 - unit and integration tests pass
 - Ruff and mypy pass
@@ -646,11 +589,10 @@ Build in vertical slices so each phase ends with a working system.
 
 1. Core models, paths, SQLite, xarchive import, and exact search.
 2. LanceDB embeddings and hybrid search.
-3. MCP server over the working search service.
-4. Media archive and linked-page enrichment.
-5. OCR and transcription.
-6. tweetxvault continuous-sync adapter.
-7. Backup, restore, scheduler helpers, Docker, and operations docs.
-8. Full acceptance test and packaging cleanup.
+3. Media archive and linked-page enrichment.
+4. OCR and transcription.
+5. tweetxvault on-demand sync adapter.
+6. Backup, restore, one-shot Docker, agent skill, and operations docs.
+7. Full acceptance test and packaging cleanup.
 
 This order makes a useful local archive available before the fragile live-X adapter is required.

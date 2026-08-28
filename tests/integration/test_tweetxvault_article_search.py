@@ -18,7 +18,9 @@ def test_tweetxvault_article_body_becomes_searchable_child_document(tmp_path: Pa
                     "article": {
                         "title": "Agent memory",
                         "summary_text": "A design note",
-                        "content_text": "Checkpoint compaction preserves episodic recall across restarts.",
+                        "content_text": (
+                            "Checkpoint compaction preserves episodic recall across restarts."
+                        ),
                     },
                 }
             ]

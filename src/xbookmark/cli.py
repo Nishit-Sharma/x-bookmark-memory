@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import webbrowser
+from contextlib import closing
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Annotated
@@ -9,23 +11,23 @@ import typer
 
 from xbookmark.config import Settings
 from xbookmark.db import ArchiveDB
-from xbookmark.ingest.xarchive import XArchiveSource
-from xbookmark.ingest.scrollmark import ScrollmarkSource
-from xbookmark.ingest.tweetxvault import TweetxvaultSource
-from xbookmark.ingest.official_api import OfficialXAPISource
-from xbookmark.ingest.sync import SyncService
-from xbookmark.index.embeddings import FastEmbedProvider, OptionalFeatureUnavailable
-from xbookmark.index.hybrid import LanceHybridIndex
-from xbookmark.index.reindex import ReindexService
-from xbookmark.search.service import SearchService
-from xbookmark.mcp.server import create_mcp_server
-from xbookmark.mcp.tools import BookmarkTools
-from xbookmark.enrich.coordinator import build_enrichment_coordinator
 from xbookmark.doctor import Doctor
+from xbookmark.enrich.coordinator import build_enrichment_coordinator
 from xbookmark.export.backup import create_backup, restore_backup
 from xbookmark.export.jsonl import export_jsonl
 from xbookmark.export.markdown import export_markdown
+from xbookmark.index.embeddings import FastEmbedProvider, OptionalFeatureUnavailable
+from xbookmark.index.hybrid import LanceHybridIndex
+from xbookmark.index.reindex import ReindexService
+from xbookmark.ingest.base import BookmarkSource
+from xbookmark.ingest.official_api import OfficialXAPISource
+from xbookmark.ingest.scrollmark import ScrollmarkSource
+from xbookmark.ingest.sync import SyncService, SyncSummary
+from xbookmark.ingest.tweetxvault import TweetxvaultSource
+from xbookmark.ingest.xarchive import XArchiveSource
+from xbookmark.memory_map import build_memory_map
 from xbookmark.paths import ArchivePaths
+from xbookmark.search.service import SearchService
 
 app = typer.Typer(no_args_is_help=True)
 import_app = typer.Typer(no_args_is_help=True)
@@ -82,22 +84,59 @@ def import_scrollmark(
     db.close()
 
 
-def _sync_source(settings: Settings, source_name: str):
+def _sync_source(settings: Settings, source_name: str) -> BookmarkSource:
     if source_name == "tweetxvault":
         if settings.tweetxvault_export_path is not None:
             return TweetxvaultSource(export_path=settings.tweetxvault_export_path)
-        return TweetxvaultSource(executable=settings.tweetxvault_executable)
+        return TweetxvaultSource(
+            executable=settings.tweetxvault_executable,
+            browser=settings.tweetxvault_browser,
+            profile_path=settings.tweetxvault_profile_path,
+            timeout_seconds=settings.tweetxvault_timeout_seconds,
+        )
     if source_name == "official_api":
         if not settings.x_api_user_id or not settings.x_api_access_token:
             raise ValueError(
-                "official_api requires XBOOKMARK_X_API_USER_ID and "
-                "XBOOKMARK_X_API_ACCESS_TOKEN"
+                "official_api requires XBOOKMARK_X_API_USER_ID and XBOOKMARK_X_API_ACCESS_TOKEN"
             )
         return OfficialXAPISource(
             user_id=settings.x_api_user_id,
             access_token=settings.x_api_access_token,
         )
     raise ValueError(f"unsupported sync source: {source_name}")
+
+
+def _run_sync(
+    db: ArchiveDB,
+    settings: Settings,
+    *,
+    source_name: str,
+    enrich: bool,
+    enrich_budget: int,
+) -> SyncSummary:
+    adapter = _sync_source(settings, source_name)
+    summary = SyncService(
+        db,
+        db.path.parent,
+        settings=settings.model_copy(update={"data_dir": db.path.parent}),
+    ).run(
+        adapter,
+        source_name=source_name,
+        enrich=enrich,
+        enrich_budget=enrich_budget,
+    )
+    if not summary.already_running and (index := _hybrid_if_available(db)) is not None:
+        ReindexService(db, index).run()
+    return summary
+
+
+def _sync_message(summary: SyncSummary) -> str:
+    if summary.already_running:
+        return "already running"
+    return (
+        f"inserted={summary.inserted} updated={summary.updated} queued={summary.queued} "
+        f"enriched={summary.enriched} failed={summary.failed_enrichment}"
+    )
 
 
 @app.command("sync")
@@ -109,29 +148,55 @@ def sync(
 ) -> None:
     settings = Settings.load()
     source_name = source or settings.source_adapter
-    db = _db(data_dir)
     try:
-        adapter = _sync_source(settings, source_name)
-        summary = SyncService(
-            db, db.path.parent, settings=settings.model_copy(update={"data_dir": db.path.parent})
-        ).run(
-            adapter,
-            source_name=source_name,
-            enrich=enrich,
-            enrich_budget=enrich_budget,
-        )
-    except (ValueError, FileNotFoundError) as exc:
+        with closing(_db(data_dir)) as db:
+            summary = _run_sync(
+                db,
+                settings,
+                source_name=source_name,
+                enrich=enrich,
+                enrich_budget=enrich_budget,
+            )
+    except (ValueError, FileNotFoundError, RuntimeError) as exc:
         typer.echo(str(exc), err=True)
-        db.close()
         raise typer.Exit(code=2) from exc
     if summary.already_running:
-        typer.echo("already running")
-    else:
-        typer.echo(
-            f"inserted={summary.inserted} updated={summary.updated} queued={summary.queued} "
-            f"enriched={summary.enriched} failed={summary.failed_enrichment}"
-        )
-    db.close()
+        typer.echo("bookmark sync is already running; retry when it finishes", err=True)
+        raise typer.Exit(code=2)
+    typer.echo(_sync_message(summary))
+
+
+@app.command("recall")
+def recall(
+    query: str,
+    limit: Annotated[int, typer.Option("--limit", min=1, max=200)] = 20,
+    source: Annotated[str | None, typer.Option("--source")] = None,
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    """Sync bookmarks once, search the local archive, and exit."""
+    settings = Settings.load()
+    source_name = source or settings.source_adapter
+    try:
+        with closing(_db(data_dir)) as db:
+            summary = _run_sync(
+                db,
+                settings,
+                source_name=source_name,
+                enrich=False,
+                enrich_budget=0,
+            )
+            if summary.already_running:
+                raise RuntimeError("bookmark sync is already running; retry when it finishes")
+            typer.echo(f"sync: {_sync_message(summary)}", err=True)
+            hits = SearchService(db, hybrid_index=_hybrid_if_available(db)).search(
+                query,
+                limit=limit,
+            )
+            for hit in hits:
+                typer.echo(json.dumps(hit.model_dump(mode="json"), ensure_ascii=False))
+    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
 
 
 @app.command("search")
@@ -141,11 +206,51 @@ def search(
     data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
 ) -> None:
     db = _db(data_dir)
-    for hit in SearchService(db, hybrid_index=_hybrid_if_available(db)).search(
-        query, limit=limit
-    ):
+    for hit in SearchService(db, hybrid_index=_hybrid_if_available(db)).search(query, limit=limit):
         typer.echo(json.dumps(hit.model_dump(mode="json"), ensure_ascii=False))
     db.close()
+
+
+@app.command("map")
+def memory_map(
+    output: Annotated[Path | None, typer.Option("--output")] = None,
+    source: Annotated[str | None, typer.Option("--source")] = None,
+    open_browser: Annotated[bool, typer.Option("--open/--no-open")] = True,
+    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+) -> None:
+    """Sync once, generate the private interactive 3D bookmark map, and exit."""
+    settings = Settings.load()
+    source_name = source or settings.source_adapter
+    root = data_dir or settings.data_dir
+    destination = output or root / "bookmark-memory-map.html"
+    try:
+        with closing(_db(data_dir)) as db:
+            summary = _run_sync(
+                db,
+                settings,
+                source_name=source_name,
+                enrich=False,
+                enrich_budget=0,
+            )
+            if summary.already_running:
+                raise RuntimeError("bookmark sync is already running; retry when it finishes")
+            typer.echo(f"sync: {_sync_message(summary)}", err=True)
+            result = build_memory_map(db, destination)
+    except (
+        OptionalFeatureUnavailable,
+        ValueError,
+        FileNotFoundError,
+        OSError,
+        RuntimeError,
+    ) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    if open_browser:
+        webbrowser.open(result.path.as_uri())
+    typer.echo(
+        f"path={result.path} bookmarks={result.bookmarks} "
+        f"dimensions={result.dimensions} clusters={result.clusters}"
+    )
 
 
 @app.command("show")
@@ -195,6 +300,11 @@ def related(
     data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
 ) -> None:
     db = _db(data_dir)
+    detail = db.get_bookmark(tweet_id)
+    if detail is None:
+        typer.echo(f"bookmark not found: {tweet_id}", err=True)
+        db.close()
+        raise typer.Exit(code=1)
     index = _hybrid(db)
     try:
         # Force dependency/model loading before returning an empty result from a missing index.
@@ -203,6 +313,10 @@ def related(
         typer.echo(str(exc), err=True)
         db.close()
         raise typer.Exit(code=2) from exc
+    if not index.is_available():
+        typer.echo("semantic index is not built; run xbookmark reindex", err=True)
+        db.close()
+        raise typer.Exit(code=2)
     for hit in SearchService(db, hybrid_index=index).related(tweet_id, limit=limit):
         typer.echo(json.dumps(hit.model_dump(mode="json"), ensure_ascii=False))
     db.close()
@@ -218,7 +332,8 @@ def enrich(
     queued = coordinator.enqueue_all()
     summary = coordinator.process(budget=budget)
     typer.echo(
-        f"queued={queued} claimed={summary.claimed} completed={summary.completed} failed={summary.failed}"
+        f"queued={queued} claimed={summary.claimed} completed={summary.completed} "
+        f"failed={summary.failed}"
     )
     db.close()
 
@@ -289,33 +404,6 @@ def doctor_command(
         typer.echo(f"{result.status}	{result.name}	{result.message}")
     if any(result.status == "error" for result in results):
         raise typer.Exit(code=1)
-
-
-@app.command("mcp")
-def mcp_server(
-    data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
-) -> None:
-    db = _db(data_dir)
-    try:
-        server = create_mcp_server(BookmarkTools(db, hybrid_index=_hybrid_if_available(db)))
-    except OptionalFeatureUnavailable as exc:
-        # MCP itself is optional. A missing semantic index does not prevent MCP startup,
-        # but a missing MCP SDK does.
-        if exc.feature != "MCP server":
-            try:
-                server = create_mcp_server(BookmarkTools(db))
-            except OptionalFeatureUnavailable as mcp_exc:
-                typer.echo(str(mcp_exc), err=True)
-                db.close()
-                raise typer.Exit(code=2) from mcp_exc
-        else:
-            typer.echo(str(exc), err=True)
-            db.close()
-            raise typer.Exit(code=2) from exc
-    try:
-        server.run()
-    finally:
-        db.close()
 
 
 if __name__ == "__main__":

@@ -37,7 +37,8 @@ def _parse_datetime(value: Any) -> datetime | None:
 
 
 def _author(record: dict[str, Any]) -> SourceAuthor:
-    raw = record.get("user") or record.get("author") or {}
+    value = record.get("user") or record.get("author")
+    raw: dict[str, Any] = value if isinstance(value, dict) else {}
     author_id = _string(raw.get("id_str") or raw.get("id") or raw.get("rest_id")) or "unknown"
     username = _string(raw.get("screen_name") or raw.get("username")) or "unknown"
     display = _string(raw.get("name") or raw.get("display_name")) or username
@@ -53,11 +54,14 @@ def _author(record: dict[str, Any]) -> SourceAuthor:
 
 def _links(record: dict[str, Any]) -> tuple[SourceLink, ...]:
     candidates: list[dict[str, Any]] = []
-    entities = record.get("entities") or {}
-    if isinstance(entities, dict) and isinstance(entities.get("urls"), list):
-        candidates.extend(item for item in entities["urls"] if isinstance(item, dict))
-    if isinstance(record.get("urls"), list):
-        candidates.extend(item for item in record["urls"] if isinstance(item, dict))
+    entities_value = record.get("entities")
+    entities: dict[str, Any] = entities_value if isinstance(entities_value, dict) else {}
+    entity_urls = entities.get("urls")
+    if isinstance(entity_urls, list):
+        candidates.extend(item for item in entity_urls if isinstance(item, dict))
+    urls = record.get("urls")
+    if isinstance(urls, list):
+        candidates.extend(item for item in urls if isinstance(item, dict))
 
     output: list[SourceLink] = []
     seen: set[str] = set()
@@ -72,8 +76,10 @@ def _links(record: dict[str, Any]) -> tuple[SourceLink, ...]:
 
 def _media_asset(item: dict[str, Any]) -> tuple[str | None, str | None, float | None]:
     media_type = _string(item.get("type")) or "unknown"
-    video_info = item.get("video_info") if isinstance(item.get("video_info"), dict) else {}
-    variants = video_info.get("variants") if isinstance(video_info.get("variants"), list) else []
+    video_value = item.get("video_info")
+    video_info: dict[str, Any] = video_value if isinstance(video_value, dict) else {}
+    variants_value = video_info.get("variants")
+    variants: list[Any] = variants_value if isinstance(variants_value, list) else []
     if media_type in {"video", "animated_gif"}:
         mp4 = [
             variant
@@ -93,11 +99,7 @@ def _media_asset(item: dict[str, Any]) -> tuple[str | None, str | None, float | 
         or item.get("url")
         or item.get("source_url")
     )
-    duration = (
-        float(item["duration_seconds"])
-        if item.get("duration_seconds") is not None
-        else None
-    )
+    duration = float(item["duration_seconds"]) if item.get("duration_seconds") is not None else None
     return url, _string(item.get("mime_type")), duration
 
 
@@ -108,8 +110,10 @@ def _media(record: dict[str, Any]) -> tuple[SourceMedia, ...]:
         if isinstance(value, list):
             raw_items.extend(item for item in value if isinstance(item, dict))
     extended = record.get("extended_entities")
-    if isinstance(extended, dict) and isinstance(extended.get("media"), list):
-        raw_items.extend(item for item in extended["media"] if isinstance(item, dict))
+    if isinstance(extended, dict):
+        extended_media = extended.get("media")
+        if isinstance(extended_media, list):
+            raw_items.extend(item for item in extended_media if isinstance(item, dict))
 
     output: list[SourceMedia] = []
     seen: set[str] = set()
@@ -123,7 +127,8 @@ def _media(record: dict[str, Any]) -> tuple[SourceMedia, ...]:
         if media_id in seen:
             continue
         seen.add(media_id)
-        sizes = item.get("original_info") if isinstance(item.get("original_info"), dict) else item
+        original_info = item.get("original_info")
+        sizes: dict[str, Any] = original_info if isinstance(original_info, dict) else item
         output.append(
             SourceMedia(
                 media_id=media_id or f"media-{index}",
@@ -133,7 +138,7 @@ def _media(record: dict[str, Any]) -> tuple[SourceMedia, ...]:
                 width=int(sizes["width"]) if sizes.get("width") is not None else None,
                 height=int(sizes["height"]) if sizes.get("height") is not None else None,
                 duration_seconds=duration_seconds,
-                local_source_path=_string(item.get("local_path")),
+                local_source_path=None,
             )
         )
     return tuple(output)
@@ -169,7 +174,9 @@ def normalize_xarchive_record(record: dict[str, Any]) -> SourceBookmark:
         in_reply_to_tweet_id=_string(
             record.get("in_reply_to_status_id_str") or record.get("in_reply_to_tweet_id")
         ),
-        quoted_tweet_id=_string(record.get("quoted_status_id_str") or record.get("quoted_tweet_id")),
+        quoted_tweet_id=_string(
+            record.get("quoted_status_id_str") or record.get("quoted_tweet_id")
+        ),
         author=author,
         collections=collections,
         media=_media(record),
