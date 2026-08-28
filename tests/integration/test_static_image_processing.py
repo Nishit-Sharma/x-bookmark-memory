@@ -1,5 +1,7 @@
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from typer.testing import CliRunner
 
 import xbookmark.cli as cli
@@ -155,3 +157,127 @@ def test_process_images_cli_reports_visual_coverage(tmp_path: Path, monkeypatch)
     assert "failed=0" in result.output
     assert "text_indexed=0" in result.output
     assert "visual_coverage=complete eligible=1 downloaded=1 indexed=1" in result.output
+
+
+@pytest.mark.parametrize(
+    "command",
+    (
+        ["sync", "--data-dir", "{data_dir}"],
+        ["recall", "", "--data-dir", "{data_dir}"],
+        ["map", "--no-open", "--data-dir", "{data_dir}"],
+    ),
+)
+def test_sync_recall_and_map_process_new_static_images_before_use(
+    tmp_path: Path, monkeypatch, command: list[str]
+) -> None:
+    data_dir = tmp_path / "data"
+    visual = RecordingVisualIndex()
+    events: list[str] = []
+
+    def run_sync(db: ArchiveDB, *_args, **_kwargs):
+        events.append("sync")
+        _seed(db, tmp_path)
+        return cli.SyncSummary(inserted=1)
+
+    class RecordingCoordinator(EnrichmentCoordinator):
+        def process_static_images(self, **kwargs):
+            events.append("images")
+            assert kwargs["budget"] == cli._FOREGROUND_IMAGE_BUDGET
+            return super().process_static_images(**kwargs)
+
+    monkeypatch.setattr(cli, "_run_sync", run_sync)
+    monkeypatch.setattr(cli, "_visual", lambda _db: visual)
+    monkeypatch.setattr(cli, "_visual_if_available", lambda _db: None)
+    monkeypatch.setattr(cli, "_hybrid_if_available", lambda _db: None)
+    monkeypatch.setattr(
+        cli,
+        "build_enrichment_coordinator",
+        lambda archive, _settings: RecordingCoordinator(
+            archive,
+            archive.path.parent,
+            ocr_processor=FakeOCR(),
+        ),
+    )
+
+    def build_map(_db: ArchiveDB, output: Path):
+        events.append("use")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text("map")
+        return SimpleNamespace(path=output, bookmarks=1, dimensions=384, clusters=1)
+
+    monkeypatch.setattr(cli, "build_memory_map", build_map)
+    result = CliRunner().invoke(
+        cli.app,
+        [part.format(data_dir=data_dir) for part in command],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert events[:2] == ["sync", "images"]
+    if command[0] == "map":
+        assert events == ["sync", "images", "use"]
+    assert set(visual.records) == {"photo-1"}
+    assert "images: queued=1 claimed=2 completed=2 failed=0" in result.output
+
+
+@pytest.mark.parametrize("command", ("recall", "map"))
+def test_recall_and_map_keep_text_fallback_when_image_processing_fails(
+    tmp_path: Path, monkeypatch, command: str
+) -> None:
+    data_dir = tmp_path / "data"
+
+    def run_sync(db: ArchiveDB, *_args, **_kwargs):
+        _seed(db, tmp_path)
+        return cli.SyncSummary(inserted=1)
+
+    class BrokenCoordinator:
+        def process_static_images(self, **_kwargs):
+            raise RuntimeError("fixture visual failure")
+
+    monkeypatch.setattr(cli, "_run_sync", run_sync)
+    monkeypatch.setattr(cli, "_visual", lambda _db: RecordingVisualIndex())
+    monkeypatch.setattr(cli, "_visual_if_available", lambda _db: None)
+    monkeypatch.setattr(cli, "_hybrid_if_available", lambda _db: None)
+    monkeypatch.setattr(cli, "build_enrichment_coordinator", lambda *_args: BrokenCoordinator())
+    monkeypatch.setattr(
+        cli,
+        "build_memory_map",
+        lambda _db, output: SimpleNamespace(
+            path=output,
+            bookmarks=1,
+            dimensions=384,
+            clusters=1,
+        ),
+    )
+    arguments = (
+        ["recall", "", "--data-dir", str(data_dir)]
+        if command == "recall"
+        else ["map", "--no-open", "--data-dir", str(data_dir)]
+    )
+
+    result = CliRunner().invoke(cli.app, arguments)
+
+    assert result.exit_code == 0, result.output
+    assert "images: visual_coverage=incomplete error=fixture visual failure" in result.output
+    if command == "recall":
+        assert '"tweet_id": "mixed"' in result.output
+    else:
+        assert "bookmarks=1" in result.output
+
+
+def test_foreground_image_pass_does_not_touch_visual_index_without_images(
+    tmp_path: Path, monkeypatch
+) -> None:
+    class UnusedVisualIndex:
+        def index_images(self, _images):
+            raise AssertionError("visual model should stay unloaded")
+
+        def indexed_media_ids(self):
+            raise AssertionError("visual index should stay unopened")
+
+    monkeypatch.setattr(cli, "_visual", lambda _db: UnusedVisualIndex())
+    monkeypatch.setattr(cli, "_hybrid_if_available", lambda _db: None)
+    db = ArchiveDB.open(tmp_path / "archive.sqlite3")
+    try:
+        cli._run_foreground_images(db, cli.Settings.load())
+    finally:
+        db.close()

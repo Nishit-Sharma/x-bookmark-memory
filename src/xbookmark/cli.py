@@ -12,7 +12,10 @@ import typer
 from xbookmark.config import Settings
 from xbookmark.db import ArchiveDB
 from xbookmark.doctor import Doctor
-from xbookmark.enrich.coordinator import build_enrichment_coordinator
+from xbookmark.enrich.coordinator import (
+    StaticImageProcessingSummary,
+    build_enrichment_coordinator,
+)
 from xbookmark.export.backup import create_backup, restore_backup
 from xbookmark.export.jsonl import export_jsonl
 from xbookmark.export.markdown import export_markdown
@@ -40,6 +43,8 @@ import_app = typer.Typer(no_args_is_help=True)
 export_app = typer.Typer(no_args_is_help=True)
 app.add_typer(import_app, name="import")
 app.add_typer(export_app, name="export")
+
+_FOREGROUND_IMAGE_BUDGET = 100
 
 
 def _db(data_dir: Path | None = None) -> ArchiveDB:
@@ -145,6 +150,39 @@ def _sync_message(summary: SyncSummary) -> str:
     )
 
 
+def _static_image_message(summary: StaticImageProcessingSummary) -> str:
+    status = "complete" if summary.coverage.complete else "incomplete"
+    return (
+        f"queued={summary.queued} claimed={summary.claimed} completed={summary.completed} "
+        f"failed={summary.failed} text_indexed={summary.text_indexed} "
+        f"visual_coverage={status} eligible={summary.coverage.eligible} "
+        f"downloaded={summary.coverage.downloaded} indexed={summary.coverage.indexed}"
+    )
+
+
+def _run_foreground_images(db: ArchiveDB, settings: Settings) -> None:
+    """Process newly discovered static images without blocking text-only behavior."""
+    try:
+        summary = build_enrichment_coordinator(db, settings).process_static_images(
+            budget=_FOREGROUND_IMAGE_BUDGET,
+            visual_index=_visual(db),
+            document_index=_hybrid_if_available(db),
+        )
+    except Exception as exc:
+        typer.echo(f"images: visual_coverage=incomplete error={exc}", err=True)
+        return
+    if (
+        summary.queued
+        or summary.claimed
+        or summary.failed
+        or summary.errors
+        or not summary.coverage.complete
+    ):
+        typer.echo(f"images: {_static_image_message(summary)}", err=True)
+    for error in summary.errors:
+        typer.echo(f"images: {error}", err=True)
+
+
 @app.command("sync")
 def sync(
     source: Annotated[str | None, typer.Option("--source")] = None,
@@ -163,6 +201,8 @@ def sync(
                 enrich=enrich,
                 enrich_budget=enrich_budget,
             )
+            if not summary.already_running:
+                _run_foreground_images(db, settings)
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
@@ -195,6 +235,7 @@ def recall(
             if summary.already_running:
                 raise RuntimeError("bookmark sync is already running; retry when it finishes")
             typer.echo(f"sync: {_sync_message(summary)}", err=True)
+            _run_foreground_images(db, settings)
             hits = SearchService(
                 db,
                 hybrid_index=_hybrid_if_available(db),
@@ -253,6 +294,7 @@ def memory_map(
             if summary.already_running:
                 raise RuntimeError("bookmark sync is already running; retry when it finishes")
             typer.echo(f"sync: {_sync_message(summary)}", err=True)
+            _run_foreground_images(db, settings)
             result = build_memory_map(db, destination)
     except (
         OptionalFeatureUnavailable,
@@ -380,13 +422,7 @@ def process_images(
             visual_index=_visual(db),
             document_index=_hybrid_if_available(db),
         )
-    status = "complete" if summary.coverage.complete else "incomplete"
-    typer.echo(
-        f"queued={summary.queued} claimed={summary.claimed} completed={summary.completed} "
-        f"failed={summary.failed} text_indexed={summary.text_indexed} "
-        f"visual_coverage={status} eligible={summary.coverage.eligible} "
-        f"downloaded={summary.coverage.downloaded} indexed={summary.coverage.indexed}"
-    )
+    typer.echo(_static_image_message(summary))
     for error in summary.errors:
         typer.echo(error, err=True)
 
