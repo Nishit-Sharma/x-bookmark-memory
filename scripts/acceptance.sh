@@ -17,6 +17,14 @@ xbookmark_cmd() {
   "$PYTHON" -m xbookmark.cli "$@"
 }
 
+assert_xbookmark_output() {
+  pattern=$1
+  shift
+  output="$TMP/command-output"
+  xbookmark_cmd "$@" >"$output"
+  grep -q -- "$pattern" "$output"
+}
+
 require_optional() {
   if [ "${XBOOKMARK_ALLOW_OPTIONAL_SKIPS:-0}" = "1" ]; then
     printf 'SKIP: %s\n' "$1"
@@ -27,20 +35,19 @@ require_optional() {
 }
 
 xbookmark_cmd init --data-dir "$DATA" >/dev/null
-xbookmark_cmd import xarchive "$ROOT/tests/fixtures/xarchive.json" --data-dir "$DATA" \
-  | grep -q 'inserted=3'
+assert_xbookmark_output 'inserted=3' \
+  import xarchive "$ROOT/tests/fixtures/xarchive.json" --data-dir "$DATA"
 
 XBOOKMARK_TWEETXVAULT_EXPORT_PATH="$ROOT/tests/fixtures/tweetxvault-current.json" \
-  xbookmark_cmd recall 'checkpoint compaction' --data-dir "$DATA" \
-  | grep -q '"tweet_id": "900"'
+  assert_xbookmark_output '"tweet_id": "900"' recall 'checkpoint compaction' --data-dir "$DATA"
 
-xbookmark_cmd search 'memory from:alice' --data-dir "$DATA" | grep -q '"tweet_id": "1001"'
-xbookmark_cmd search 'checkpoint compaction' --data-dir "$DATA" \
-  | grep -q '"matched_document_kind": "x_article"'
-xbookmark_cmd show 900 --data-dir "$DATA" | grep -q 'Checkpoint compaction preserves episodic recall'
+assert_xbookmark_output '"tweet_id": "1001"' search 'memory from:alice' --data-dir "$DATA"
+assert_xbookmark_output '"matched_document_kind": "x_article"' \
+  search 'checkpoint compaction' --data-dir "$DATA"
+assert_xbookmark_output 'Checkpoint compaction preserves episodic recall' show 900 --data-dir "$DATA"
 
 # Queue the documented enrichment work without making acceptance depend on the public internet.
-xbookmark_cmd enrich --budget 0 --data-dir "$DATA" | grep -q '^queued='
+assert_xbookmark_output '^queued=' enrich --budget 0 --data-dir "$DATA"
 
 xbookmark_cmd export jsonl "$JSONL" --data-dir "$DATA" >/dev/null
 test "$(wc -l < "$JSONL")" -eq 4
@@ -50,8 +57,8 @@ test -f "$MARKDOWN/900.md"
 
 xbookmark_cmd backup "$BACKUP" --data-dir "$DATA" >/dev/null
 xbookmark_cmd restore "$BACKUP" --data-dir "$RESTORED" >/dev/null
-xbookmark_cmd search 'checkpoint compaction' --data-dir "$RESTORED" \
-  | grep -q '"tweet_id": "900"'
+assert_xbookmark_output '"tweet_id": "900"' \
+  search 'checkpoint compaction' --data-dir "$RESTORED"
 xbookmark_cmd doctor --data-dir "$RESTORED" >/dev/null
 
 if "$PYTHON" - <<'PY' >/dev/null 2>&1

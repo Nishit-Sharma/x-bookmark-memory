@@ -10,13 +10,13 @@ Start with [SPECS.md](SPECS.md). It links the canonical design specification, im
 
 ## What gets searchable
 
-A bookmark can be found through more than its tweet caption. The archive stores each source as a separate document with provenance:
+A bookmark can be found through text or attached static images. The archive stores each text source as a separate document with provenance:
 
 - tweet text and X Article bodies
 - known thread context
 - text extracted from linked pages
 - image OCR
-- optional image descriptions
+- source image alt text and optional image descriptions
 - video and audio transcripts
 
 SQLite FTS searches all of these documents in the base install. The `search` extra adds local dense embeddings and hybrid rank fusion.
@@ -141,7 +141,7 @@ xbookmark search 'ways to keep an autonomous coding agent's long term context'
 xbookmark related 1234567890123456789
 ```
 
-`xbookmark search` automatically uses the hybrid index when LanceDB and FastEmbed are installed. If they are absent, the same command falls back to SQLite FTS. Search results expose the matched document kind plus keyword rank, dense rank, and fused score when available.
+`xbookmark search` automatically queries separate BGE text and paired CLIP visual indexes when LanceDB and FastEmbed are installed. It fuses ranks once per parent bookmark and reports `matched_modalities` plus the best `matched_media_id`; `--visual` gives visual rank twice the influence for layout, design, and inspiration requests. If optional search is absent or visual coverage is incomplete, text search still works.
 
 Inspect one archived bookmark with its normalized metadata, media, links, and provenance:
 
@@ -188,6 +188,24 @@ matches with `xbookmark show`, and exits. This is the recommended path because
 there is no server lifecycle or scheduled job to manage.
 
 The canonical skill source is [`skills/x-bookmarks/SKILL.md`](skills/x-bookmarks/SKILL.md).
+
+## Verify visual recall
+
+After a foreground `xbookmark process-images` backfill, keep roughly 20 private
+anchors in a JSONL file outside the repository:
+
+```json
+{"name":"navigation-layout","query":"layered mobile navigation layout","expected_tweet_id":"123","expected_media_id":"media-123"}
+```
+
+Run the read-only benchmark and write its report outside the repository:
+
+```sh
+xbookmark benchmark-visual /private/path/visual-anchors.jsonl --report /private/path/visual-report.json
+```
+
+It passes with at least 20 anchors, at least 80% coherent visual matches in the
+top five, and no duplicate parent bookmarks.
 
 
 ## No background services
