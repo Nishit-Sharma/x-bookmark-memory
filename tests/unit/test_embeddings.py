@@ -110,14 +110,15 @@ class NoGrad:
 
 def install_siglip_fakes(monkeypatch, *, mps: bool = True, fail_load: bool = False):
     devices: list[str] = []
-    processor_calls: list[tuple[str, int]] = []
+    processor_calls: list[tuple[str, int, dict[str, Any]]] = []
 
     class Processor:
         def __call__(self, *, return_tensors: str, **values):
             assert return_tensors == "pt"
             kind = "images" if "images" in values else "text"
             batch = values[kind]
-            processor_calls.append((kind, len(batch)))
+            options = {key: value for key, value in values.items() if key != kind}
+            processor_calls.append((kind, len(batch), options))
             return FakeInputs(len(batch), devices)
 
     class Model:
@@ -188,7 +189,15 @@ def test_siglip2_provider_shares_model_and_batches_images_on_mps(monkeypatch) ->
     assert len(text_vector) == 768
     assert len(image_vectors) == 17
     assert math.isclose(sum(value * value for value in text_vector), 1.0)
-    assert processor_calls == [("text", 1), ("images", 16), ("images", 1)]
+    assert processor_calls == [
+        (
+            "text",
+            1,
+            {"padding": "max_length", "max_length": 64, "truncation": True},
+        ),
+        ("images", 16, {}),
+        ("images", 1, {}),
+    ]
     assert model.moves == ["mps"]
     assert devices == ["mps", "mps", "mps"]
     assert provider.text_model_id == provider.image_model_id

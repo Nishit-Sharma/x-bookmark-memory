@@ -173,7 +173,16 @@ class Siglip2VisualProvider:
 
     def query_embed(self, text: str) -> list[float]:
         _model, processor, _torch, _image = self._load()
-        vectors = self._encode("get_text_features", processor(text=[text], return_tensors="pt"))
+        vectors = self._encode(
+            "get_text_features",
+            processor(
+                text=[text],
+                padding="max_length",
+                max_length=64,
+                truncation=True,
+                return_tensors="pt",
+            ),
+        )
         if not vectors:
             raise EmbeddingModelUnavailable(f"visual encoder returned no vector: {self.MODEL_ID}")
         return vectors[0]
