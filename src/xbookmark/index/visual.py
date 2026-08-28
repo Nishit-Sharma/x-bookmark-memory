@@ -3,9 +3,16 @@ from __future__ import annotations
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from xbookmark.index.embeddings import OptionalFeatureUnavailable, VisualEmbeddingProvider
+from xbookmark.models import IndexHit, SearchQuery
+
+
+class VisualSearchBackend(Protocol):
+    def search(self, query: SearchQuery, limit: int) -> list[IndexHit]: ...
+
+    def related(self, parent_tweet_id: str, limit: int) -> list[IndexHit]: ...
 
 
 @dataclass(frozen=True)
@@ -120,3 +127,52 @@ class LanceVisualIndex:
         if table is None:
             return set()
         return {str(row["media_id"]) for row in table.to_arrow().to_pylist()}
+
+    def search(self, query: SearchQuery, limit: int) -> list[IndexHit]:
+        if not query.text.strip() or (table := self._open_table()) is None:
+            return []
+        vector = self.embeddings.query_embed(query.text)
+        if len(vector) != self.embeddings.dimension:
+            raise RuntimeError(
+                f"visual query embeddings must have {self.embeddings.dimension} dimensions"
+            )
+        return self._search_vector(table, vector, limit)
+
+    def related(self, parent_tweet_id: str, limit: int) -> list[IndexHit]:
+        if (table := self._open_table()) is None:
+            return []
+        source = [
+            row["vector"]
+            for row in table.to_arrow().to_pylist()
+            if str(row["parent_tweet_id"]) == parent_tweet_id
+        ]
+        if not source:
+            return []
+        centroid = [sum(values) / len(source) for values in zip(*source, strict=True)]
+        magnitude = sum(value * value for value in centroid) ** 0.5
+        if magnitude:
+            centroid = [value / magnitude for value in centroid]
+        return self._search_vector(table, centroid, limit)
+
+    def _search_vector(self, table: Any, vector: list[float], limit: int) -> list[IndexHit]:
+        rows = table.search(vector, query_type="vector").limit(max(limit * 4, 20)).to_list()
+        output: list[IndexHit] = []
+        seen: set[str] = set()
+        for row in rows:
+            parent_id = str(row["parent_tweet_id"])
+            if parent_id in seen:
+                continue
+            seen.add(parent_id)
+            output.append(
+                IndexHit(
+                    document_id=f"visual:{row['media_id']}",
+                    parent_tweet_id=parent_id,
+                    kind="visual_image",
+                    matched_modalities=("visual",),
+                    matched_media_id=str(row["media_id"]),
+                    visual_rank=len(output) + 1,
+                )
+            )
+            if len(output) >= limit:
+                break
+        return output

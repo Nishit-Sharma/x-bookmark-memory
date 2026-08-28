@@ -175,6 +175,7 @@ def sync(
 def recall(
     query: str,
     limit: Annotated[int, typer.Option("--limit", min=1, max=200)] = 20,
+    visual_recall: Annotated[bool, typer.Option("--visual")] = False,
     source: Annotated[str | None, typer.Option("--source")] = None,
     data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
 ) -> None:
@@ -193,9 +194,14 @@ def recall(
             if summary.already_running:
                 raise RuntimeError("bookmark sync is already running; retry when it finishes")
             typer.echo(f"sync: {_sync_message(summary)}", err=True)
-            hits = SearchService(db, hybrid_index=_hybrid_if_available(db)).search(
+            hits = SearchService(
+                db,
+                hybrid_index=_hybrid_if_available(db),
+                visual_index=_visual_if_available(db),
+            ).search(
                 query,
                 limit=limit,
+                visual_recall=visual_recall,
             )
             for hit in hits:
                 typer.echo(json.dumps(hit.model_dump(mode="json"), ensure_ascii=False))
@@ -208,10 +214,16 @@ def recall(
 def search(
     query: str,
     limit: Annotated[int, typer.Option("--limit", min=1, max=200)] = 20,
+    visual_recall: Annotated[bool, typer.Option("--visual")] = False,
     data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
 ) -> None:
     db = _db(data_dir)
-    for hit in SearchService(db, hybrid_index=_hybrid_if_available(db)).search(query, limit=limit):
+    service = SearchService(
+        db,
+        hybrid_index=_hybrid_if_available(db),
+        visual_index=_visual_if_available(db),
+    )
+    for hit in service.search(query, limit=limit, visual_recall=visual_recall):
         typer.echo(json.dumps(hit.model_dump(mode="json"), ensure_ascii=False))
     db.close()
 
@@ -286,6 +298,11 @@ def _hybrid_if_available(db: ArchiveDB) -> LanceHybridIndex | None:
 def _visual(db: ArchiveDB) -> LanceVisualIndex:
     return LanceVisualIndex(db.path.parent / "lancedb", FastEmbedVisualProvider())
 
+def _visual_if_available(db: ArchiveDB) -> LanceVisualIndex | None:
+    if find_spec("lancedb") is None or find_spec("fastembed") is None:
+        return None
+    return _visual(db)
+
 
 @app.command("reindex")
 def reindex(
@@ -306,6 +323,7 @@ def reindex(
 def related(
     tweet_id: str,
     limit: Annotated[int, typer.Option("--limit", min=1, max=200)] = 20,
+    visual_recall: Annotated[bool, typer.Option("--visual")] = False,
     data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
 ) -> None:
     db = _db(data_dir)
@@ -326,7 +344,8 @@ def related(
         typer.echo("semantic index is not built; run xbookmark reindex", err=True)
         db.close()
         raise typer.Exit(code=2)
-    for hit in SearchService(db, hybrid_index=index).related(tweet_id, limit=limit):
+    service = SearchService(db, hybrid_index=index, visual_index=_visual_if_available(db))
+    for hit in service.related(tweet_id, limit=limit, visual_recall=visual_recall):
         typer.echo(json.dumps(hit.model_dump(mode="json"), ensure_ascii=False))
     db.close()
 

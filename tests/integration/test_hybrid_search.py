@@ -29,6 +29,36 @@ class SemanticFixtureIndex(HybridSearchBackend):
         return []
 
 
+class VisualFixtureIndex:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+
+    def search(self, query: SearchQuery, limit: int) -> list[IndexHit]:
+        if self.fail:
+            raise RuntimeError("visual coverage is incomplete")
+        return [
+            IndexHit(
+                document_id="visual:m1",
+                parent_tweet_id="1001",
+                kind="visual_image",
+                matched_modalities=("visual",),
+                matched_media_id="m1",
+                visual_rank=1,
+            ),
+            IndexHit(
+                document_id="visual:m2",
+                parent_tweet_id="1002",
+                kind="visual_image",
+                matched_modalities=("visual",),
+                matched_media_id="m2",
+                visual_rank=2,
+            ),
+        ][:limit]
+
+    def related(self, parent_tweet_id: str, limit: int) -> list[IndexHit]:
+        return self.search(SearchQuery(text=parent_tweet_id), limit)
+
+
 def test_search_service_hydrates_semantic_result_without_exact_keywords(
     tmp_path: Path, fixture_dir: Path
 ) -> None:
@@ -43,6 +73,53 @@ def test_search_service_hydrates_semantic_result_without_exact_keywords(
     assert results[0].tweet_id == "1001"
     assert results[0].dense_rank == 1
     assert results[0].matched_document_kind == "tweet"
+
+
+def test_search_fuses_modalities_once_per_parent_with_media_evidence(
+    tmp_path: Path, fixture_dir: Path
+) -> None:
+    db = ArchiveDB.open(tmp_path / "archive.sqlite3")
+    for bookmark in XArchiveSource(fixture_dir / "xarchive.json").iter_bookmarks(None):
+        db.upsert_source_bookmark(bookmark)
+
+    results = SearchService(
+        db,
+        hybrid_index=SemanticFixtureIndex(),
+        visual_index=VisualFixtureIndex(),
+    ).search("long term context for autonomous software", limit=5)
+
+    assert [result.tweet_id for result in results] == ["1001", "1002"]
+    assert results[0].matched_modalities == ("text", "visual")
+    assert results[0].matched_media_id == "m1"
+    assert results[1].matched_modalities == ("visual",)
+    assert results[1].matched_media_id == "m2"
+
+
+def test_visual_failure_keeps_text_results(tmp_path: Path, fixture_dir: Path) -> None:
+    db = ArchiveDB.open(tmp_path / "archive.sqlite3")
+    for bookmark in XArchiveSource(fixture_dir / "xarchive.json").iter_bookmarks(None):
+        db.upsert_source_bookmark(bookmark)
+
+    results = SearchService(
+        db,
+        hybrid_index=SemanticFixtureIndex(),
+        visual_index=VisualFixtureIndex(fail=True),
+    ).search("long term context for autonomous software", limit=5)
+
+    assert [result.tweet_id for result in results] == ["1001"]
+    assert results[0].matched_modalities == ("text",)
+
+
+def test_visual_results_keep_bookmark_metadata_filters(tmp_path: Path, fixture_dir: Path) -> None:
+    db = ArchiveDB.open(tmp_path / "archive.sqlite3")
+    for bookmark in XArchiveSource(fixture_dir / "xarchive.json").iter_bookmarks(None):
+        db.upsert_source_bookmark(bookmark)
+
+    results = SearchService(db, visual_index=VisualFixtureIndex()).search(
+        "interface from:bob has:media folder:Research", limit=5
+    )
+
+    assert [result.tweet_id for result in results] == ["1002"]
 
 
 class RelatedFixtureIndex(HybridSearchBackend):
@@ -75,6 +152,24 @@ def test_related_excludes_source_tweet(tmp_path: Path, fixture_dir: Path) -> Non
     results = SearchService(db, hybrid_index=RelatedFixtureIndex()).related("1001", limit=5)
 
     assert [result.tweet_id for result in results] == ["1003"]
+
+
+def test_related_fuses_text_and_visual_without_duplicate_parents(
+    tmp_path: Path, fixture_dir: Path
+) -> None:
+    db = ArchiveDB.open(tmp_path / "archive.sqlite3")
+    for bookmark in XArchiveSource(fixture_dir / "xarchive.json").iter_bookmarks(None):
+        db.upsert_source_bookmark(bookmark)
+
+    results = SearchService(
+        db,
+        hybrid_index=RelatedFixtureIndex(),
+        visual_index=VisualFixtureIndex(),
+    ).related("1001", limit=5)
+
+    assert [result.tweet_id for result in results] == ["1002", "1003"]
+    assert results[0].matched_modalities == ("visual",)
+    assert results[0].matched_media_id == "m2"
 
 
 class MixedKindFixtureIndex(HybridSearchBackend):
