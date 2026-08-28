@@ -16,12 +16,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-search = ["lancedb>=0.34,<1", "fastembed>=0.4,<1"]
+search = [
+  "lancedb>=0.34,<1", "fastembed>=0.4,<1", "pillow>=10,<13",
+  "torch>=2.2,<3", "transformers>=4.50,<6",
+]
 enrich = ["trafilatura>=1.12,<3", "pillow>=10,<13", "pytesseract>=0.3,<1"]
 transcribe = ["faster-whisper>=1,<2"]
 dev = ["pytest>=8,<9", "pytest-asyncio>=0.24,<1", "ruff>=0.8,<1", "mypy>=1.13,<2", "build>=1.2,<2"]
 all = [
-  "lancedb>=0.34,<1", "fastembed>=0.4,<1",
+  "lancedb>=0.34,<1", "fastembed>=0.4,<1", "torch>=2.2,<3", "transformers>=4.50,<6",
   "trafilatura>=1.12,<3", "pillow>=10,<13", "pytesseract>=0.3,<1",
   "faster-whisper>=1,<2"
 ]
@@ -61,5 +64,7 @@ module = [
   "PIL.*",
   "pytesseract.*",
   "trafilatura.*",
+  "transformers.*",
+  "torch.*",
 ]
 ignore_missing_imports = true

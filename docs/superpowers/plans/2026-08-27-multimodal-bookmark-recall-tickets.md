@@ -58,6 +58,12 @@ Update the installed skill and user documentation, add the real-anchor visual be
 
 **Primary files:** `skills/x-bookmarks/SKILL.md`, `README.md`, `docs/architecture.md`, `docs/operations.md`, acceptance tooling and evidence.
 
+### MMR-7: Promote visual encoder to SigLIP2 after benchmark gate failure
+
+**Depends on:** MMR-6
+
+Replace the failed-gate paired CLIP provider with one local `google/siglip2-base-patch16-224` text/image model. Preserve separate visual storage and fail-open foreground behavior, batch image inference, prefer MPS with CPU fallback, and rebuild the disposable visual index before rerunning the unchanged private anchors.
+
 ## Completion
 
 All tickets complete only when full repository checks and live acceptance pass, code review findings are fixed, the draft PR is ready for review, and implementer worktrees are removed.

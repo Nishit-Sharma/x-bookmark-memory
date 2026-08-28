@@ -9,9 +9,9 @@ from xbookmark.models import SearchQuery
 
 
 class FixtureVisualEmbeddings:
-    text_model_id = "Qdrant/clip-ViT-B-32-text"
-    image_model_id = "Qdrant/clip-ViT-B-32-vision"
-    dimension = 512
+    text_model_id = "google/siglip2-base-patch16-224"
+    image_model_id = "google/siglip2-base-patch16-224"
+    dimension = 768
 
     def __init__(self) -> None:
         self.batches: list[list[Path]] = []
@@ -51,12 +51,33 @@ def test_visual_index_is_idempotent_and_rebuild_replaces_rows(tmp_path: Path) ->
     assert set(rows) == {"m1", "m2"}
     assert index.indexed_media_ids() == {"m1", "m2"}
     assert rows["m1"]["source_hash"] == "c" * 64
-    assert rows["m1"]["dimension"] == 512
+    assert rows["m1"]["dimension"] == 768
 
     assert index.rebuild([image("m2", "b" * 64)]) == 1
     rebuilt = index._open_table()
     assert rebuilt is not None
     assert [row["media_id"] for row in rebuilt.to_arrow().to_pylist()] == ["m2"]
+
+
+def test_visual_index_rebuilds_when_encoder_changes(tmp_path: Path) -> None:
+    pytest.importorskip("lancedb")
+    old_index = LanceVisualIndex(tmp_path / "lancedb", FixtureVisualEmbeddings())
+    records = [image("m1", "a" * 64), image("m2", "b" * 64)]
+    assert old_index.index_images(records) == 2
+
+    class ReplacementEmbeddings(FixtureVisualEmbeddings):
+        text_model_id = "replacement"
+        image_model_id = "replacement"
+        dimension = 512
+
+    replacement = LanceVisualIndex(tmp_path / "lancedb", ReplacementEmbeddings())
+
+    assert replacement.index_images(records) == 2
+    assert replacement.indexed_media_ids() == {"m1", "m2"}
+    assert old_index.indexed_media_ids() == set()
+    rows = replacement.image_vectors()
+    assert {row["text_model_id"] for row in rows} == {"replacement"}
+    assert {row["dimension"] for row in rows} == {512}
 
 
 def test_visual_index_reports_missing_lancedb(tmp_path: Path, monkeypatch) -> None:
@@ -95,11 +116,16 @@ class FakeTable:
 
 def test_visual_search_keeps_the_best_image_per_parent(tmp_path: Path, monkeypatch) -> None:
     index = LanceVisualIndex(tmp_path, FixtureVisualEmbeddings())
+    encoder = {
+        "text_model_id": FixtureVisualEmbeddings.text_model_id,
+        "image_model_id": FixtureVisualEmbeddings.image_model_id,
+        "dimension": FixtureVisualEmbeddings.dimension,
+    }
     table = FakeTable(
         [
-            {"media_id": "m2", "parent_tweet_id": "tweet-a"},
-            {"media_id": "m1", "parent_tweet_id": "tweet-a"},
-            {"media_id": "m3", "parent_tweet_id": "tweet-b"},
+            {"media_id": "m2", "parent_tweet_id": "tweet-a", **encoder},
+            {"media_id": "m1", "parent_tweet_id": "tweet-a", **encoder},
+            {"media_id": "m3", "parent_tweet_id": "tweet-b", **encoder},
         ]
     )
     monkeypatch.setattr(index, "_open_table", lambda: table)

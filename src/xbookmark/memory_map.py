@@ -17,8 +17,8 @@ from typing import Any
 from xbookmark.db import ArchiveDB
 from xbookmark.index.embeddings import (
     EmbeddingModelUnavailable,
-    FastEmbedVisualProvider,
     OptionalFeatureUnavailable,
+    Siglip2VisualProvider,
 )
 from xbookmark.index.visual import LanceVisualIndex
 
@@ -132,7 +132,7 @@ def _fused_vectors(
     texts: list[str],
     text_vectors: Any,
 ) -> tuple[Any, dict[str, str], int]:
-    provider = FastEmbedVisualProvider()
+    provider = Siglip2VisualProvider()
     rows = LanceVisualIndex(index_dir, provider).image_vectors()
     by_tweet: dict[str, list[dict[str, Any]]] = {}
     wanted = set(tweet_ids)

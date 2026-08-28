@@ -84,6 +84,8 @@ class LanceVisualIndex:
             if table is not None
             else {}
         )
+        if any(not self._encoder_matches(row) for row in existing.values()):
+            return self.rebuild(images)
         pending = [
             image for image in images if not self._matches(existing.get(image.media_id), image)
         ]
@@ -102,10 +104,15 @@ class LanceVisualIndex:
         return row is not None and (
             str(row.get("parent_tweet_id")) == image.parent_tweet_id
             and str(row.get("source_hash")) == image.source_hash
-            and str(row.get("text_model_id")) == self.embeddings.text_model_id
+            and self._encoder_matches(row)
+            and str(row.get("processor_version")) == image.processor_version
+        )
+
+    def _encoder_matches(self, row: dict[str, Any]) -> bool:
+        return (
+            str(row.get("text_model_id")) == self.embeddings.text_model_id
             and str(row.get("image_model_id")) == self.embeddings.image_model_id
             and int(row.get("dimension", 0)) == self.embeddings.dimension
-            and str(row.get("processor_version")) == image.processor_version
         )
 
     def rebuild(self, images: list[VisualImageRecord]) -> int:
@@ -120,13 +127,16 @@ class LanceVisualIndex:
         return len(rows)
 
     def is_available(self) -> bool:
-        return self._open_table() is not None
+        return bool(self._current_rows())
 
     def indexed_media_ids(self) -> set[str]:
+        return {str(row["media_id"]) for row in self._current_rows()}
+
+    def _current_rows(self) -> list[dict[str, Any]]:
         table = self._open_table()
         if table is None:
-            return set()
-        return {str(row["media_id"]) for row in table.to_arrow().to_pylist()}
+            return []
+        return [row for row in table.to_arrow().to_pylist() if self._encoder_matches(row)]
 
     def search(self, query: SearchQuery, limit: int) -> list[IndexHit]:
         if not query.text.strip() or (table := self._open_table()) is None:
@@ -143,7 +153,7 @@ class LanceVisualIndex:
             return []
         source = [
             row["vector"]
-            for row in table.to_arrow().to_pylist()
+            for row in self._current_rows()
             if str(row["parent_tweet_id"]) == parent_tweet_id
         ]
         if not source:
@@ -159,6 +169,8 @@ class LanceVisualIndex:
         output: list[IndexHit] = []
         seen: set[str] = set()
         for row in rows:
+            if not self._encoder_matches(row):
+                continue
             parent_id = str(row["parent_tweet_id"])
             if parent_id in seen:
                 continue
@@ -178,5 +190,4 @@ class LanceVisualIndex:
         return output
 
     def image_vectors(self) -> list[dict[str, Any]]:
-        table = self._open_table()
-        return [] if table is None else table.to_arrow().to_pylist()
+        return self._current_rows()

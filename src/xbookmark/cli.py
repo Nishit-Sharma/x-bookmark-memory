@@ -21,8 +21,8 @@ from xbookmark.export.jsonl import export_jsonl
 from xbookmark.export.markdown import export_markdown
 from xbookmark.index.embeddings import (
     FastEmbedProvider,
-    FastEmbedVisualProvider,
     OptionalFeatureUnavailable,
+    Siglip2VisualProvider,
 )
 from xbookmark.index.hybrid import LanceHybridIndex
 from xbookmark.index.reindex import ReindexService
@@ -339,11 +339,11 @@ def _hybrid_if_available(db: ArchiveDB) -> LanceHybridIndex | None:
 
 
 def _visual(db: ArchiveDB) -> LanceVisualIndex:
-    return LanceVisualIndex(db.path.parent / "lancedb", FastEmbedVisualProvider())
+    return LanceVisualIndex(db.path.parent / "lancedb", Siglip2VisualProvider())
 
 
 def _visual_if_available(db: ArchiveDB) -> LanceVisualIndex | None:
-    if find_spec("lancedb") is None or find_spec("fastembed") is None:
+    if any(find_spec(module) is None for module in ("lancedb", "transformers", "torch", "PIL")):
         return None
     return _visual(db)
 

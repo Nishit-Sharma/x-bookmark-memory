@@ -56,7 +56,7 @@ Compose path is also one-shot: `docker compose run --rm sync`.
 xbookmark doctor
 ```
 
-Missing LanceDB, FastEmbed, Tesseract, or ffmpeg appears as a warning. SQLite integrity or an unwritable data directory appears as an error.
+Missing LanceDB, FastEmbed, Pillow, Transformers, Torch, Tesseract, or ffmpeg appears as a warning. SQLite integrity or an unwritable data directory appears as an error.
 
 ## Back up and restore
 

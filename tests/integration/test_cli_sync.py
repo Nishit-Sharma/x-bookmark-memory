@@ -177,38 +177,38 @@ def test_map_syncs_builds_private_html_opens_and_exits(tmp_path: Path, monkeypat
         {
             "media_id": "image-a",
             "parent_tweet_id": "800",
-            "text_model_id": "Qdrant/clip-ViT-B-32-text",
-            "image_model_id": "Qdrant/clip-ViT-B-32-vision",
-            "dimension": 512,
-            "vector": [2.0] + [0.0] * 511,
+            "text_model_id": "google/siglip2-base-patch16-224",
+            "image_model_id": "google/siglip2-base-patch16-224",
+            "dimension": 768,
+            "vector": [2.0] + [0.0] * 767,
         },
         {
             "media_id": "image-b",
             "parent_tweet_id": "800",
-            "text_model_id": "Qdrant/clip-ViT-B-32-text",
-            "image_model_id": "Qdrant/clip-ViT-B-32-vision",
-            "dimension": 512,
-            "vector": [0.0, 1.0] + [0.0] * 510,
+            "text_model_id": "google/siglip2-base-patch16-224",
+            "image_model_id": "google/siglip2-base-patch16-224",
+            "dimension": 768,
+            "vector": [0.0, 1.0] + [0.0] * 766,
         },
         {
             "media_id": "image-c",
             "parent_tweet_id": "801",
-            "text_model_id": "Qdrant/clip-ViT-B-32-text",
-            "image_model_id": "Qdrant/clip-ViT-B-32-vision",
-            "dimension": 512,
-            "vector": [0.0, 0.0, 1.0] + [0.0] * 509,
+            "text_model_id": "google/siglip2-base-patch16-224",
+            "image_model_id": "google/siglip2-base-patch16-224",
+            "dimension": 768,
+            "vector": [0.0, 0.0, 1.0] + [0.0] * 765,
         },
     ]
 
     class FixtureVisualProvider:
-        text_model_id = "Qdrant/clip-ViT-B-32-text"
-        image_model_id = "Qdrant/clip-ViT-B-32-vision"
-        dimension = 512
+        text_model_id = "google/siglip2-base-patch16-224"
+        image_model_id = "google/siglip2-base-patch16-224"
+        dimension = 768
 
         def query_embed(self, text: str) -> list[float]:
-            return [float(len(text))] + [1.0] * 511
+            return [float(len(text))] + [1.0] * 767
 
-    monkeypatch.setattr("xbookmark.memory_map.FastEmbedVisualProvider", FixtureVisualProvider)
+    monkeypatch.setattr("xbookmark.memory_map.Siglip2VisualProvider", FixtureVisualProvider)
     monkeypatch.setattr(
         "xbookmark.memory_map.LanceVisualIndex.image_vectors", lambda _index: visual_rows
     )
@@ -231,7 +231,7 @@ def test_map_syncs_builds_private_html_opens_and_exits(tmp_path: Path, monkeypat
 
     assert result.exit_code == 0, result.output
     assert "sync: inserted=0 updated=1" in result.output
-    assert "bookmarks=5 dimensions=516 clusters=3" in result.output
+    assert "bookmarks=5 dimensions=772 clusters=3" in result.output
     assert opened == [output.resolve().as_uri()]
     document = output.read_text(encoding="utf-8")
     assert "three@0.180.0" in document
