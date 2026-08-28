@@ -235,6 +235,9 @@ def test_map_syncs_builds_private_html_opens_and_exits(tmp_path: Path, monkeypat
     assert opened == [output.resolve().as_uri()]
     document = output.read_text(encoding="utf-8")
     assert "three@0.180.0" in document
+    assert '<span id="status-dimensions"></span>D → 3D projection' in document
+    assert 'document.getElementById("status-dimensions").textContent=data.dimensions' in document
+    assert "384D → 3D projection" not in document
     assert 'document.documentElement.dataset.renderReady="true"' in document
     assert "must-not-leak" not in document
     encoded = document.split('<script id="bookmark-data" type="application/json">', 1)[1]

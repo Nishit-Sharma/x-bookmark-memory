@@ -183,6 +183,30 @@ def _run_foreground_images(db: ArchiveDB, settings: Settings) -> None:
         typer.echo(f"images: {error}", err=True)
 
 
+def _sync_and_process_images(
+    db: ArchiveDB,
+    settings: Settings,
+    *,
+    source_name: str,
+    enrich: bool,
+    enrich_budget: int,
+    report_sync: bool,
+) -> SyncSummary:
+    summary = _run_sync(
+        db,
+        settings,
+        source_name=source_name,
+        enrich=enrich,
+        enrich_budget=enrich_budget,
+    )
+    if summary.already_running:
+        raise RuntimeError("bookmark sync is already running; retry when it finishes")
+    if report_sync:
+        typer.echo(f"sync: {_sync_message(summary)}", err=True)
+    _run_foreground_images(db, settings)
+    return summary
+
+
 @app.command("sync")
 def sync(
     source: Annotated[str | None, typer.Option("--source")] = None,
@@ -194,21 +218,17 @@ def sync(
     source_name = source or settings.source_adapter
     try:
         with closing(_db(data_dir)) as db:
-            summary = _run_sync(
+            summary = _sync_and_process_images(
                 db,
                 settings,
                 source_name=source_name,
                 enrich=enrich,
                 enrich_budget=enrich_budget,
+                report_sync=False,
             )
-            if not summary.already_running:
-                _run_foreground_images(db, settings)
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
-    if summary.already_running:
-        typer.echo("bookmark sync is already running; retry when it finishes", err=True)
-        raise typer.Exit(code=2)
     typer.echo(_sync_message(summary))
 
 
@@ -225,17 +245,14 @@ def recall(
     source_name = source or settings.source_adapter
     try:
         with closing(_db(data_dir)) as db:
-            summary = _run_sync(
+            _sync_and_process_images(
                 db,
                 settings,
                 source_name=source_name,
                 enrich=False,
                 enrich_budget=0,
+                report_sync=True,
             )
-            if summary.already_running:
-                raise RuntimeError("bookmark sync is already running; retry when it finishes")
-            typer.echo(f"sync: {_sync_message(summary)}", err=True)
-            _run_foreground_images(db, settings)
             hits = SearchService(
                 db,
                 hybrid_index=_hybrid_if_available(db),
@@ -284,17 +301,14 @@ def memory_map(
     destination = output or root / "bookmark-memory-map.html"
     try:
         with closing(_db(data_dir)) as db:
-            summary = _run_sync(
+            _sync_and_process_images(
                 db,
                 settings,
                 source_name=source_name,
                 enrich=False,
                 enrich_budget=0,
+                report_sync=True,
             )
-            if summary.already_running:
-                raise RuntimeError("bookmark sync is already running; retry when it finishes")
-            typer.echo(f"sync: {_sync_message(summary)}", err=True)
-            _run_foreground_images(db, settings)
             result = build_memory_map(db, destination)
     except (
         OptionalFeatureUnavailable,
