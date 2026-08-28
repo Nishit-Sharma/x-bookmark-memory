@@ -15,7 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from xbookmark.db import ArchiveDB
-from xbookmark.index.embeddings import OptionalFeatureUnavailable
+from xbookmark.index.embeddings import (
+    EmbeddingModelUnavailable,
+    FastEmbedVisualProvider,
+    OptionalFeatureUnavailable,
+)
+from xbookmark.index.visual import LanceVisualIndex
 
 
 @dataclass(frozen=True)
@@ -120,6 +125,71 @@ def _normalize_rows(np: Any, values: Any) -> Any:
     return values / np.maximum(lengths, 1e-12)
 
 
+def _fused_vectors(
+    np: Any,
+    index_dir: Path,
+    tweet_ids: list[str],
+    texts: list[str],
+    text_vectors: Any,
+) -> tuple[Any, dict[str, str], int]:
+    provider = FastEmbedVisualProvider()
+    rows = LanceVisualIndex(index_dir, provider).image_vectors()
+    by_tweet: dict[str, list[dict[str, Any]]] = {}
+    wanted = set(tweet_ids)
+    for row in rows:
+        tweet_id = str(row.get("parent_tweet_id") or "")
+        if (
+            tweet_id in wanted
+            and str(row.get("text_model_id")) == provider.text_model_id
+            and str(row.get("image_model_id")) == provider.image_model_id
+            and int(row.get("dimension", 0)) == provider.dimension
+        ):
+            by_tweet.setdefault(tweet_id, []).append(row)
+
+    shared: list[Any] = []
+    best_images: dict[str, str] = {}
+    for tweet_id, text in zip(tweet_ids, texts, strict=True):
+        images = sorted(by_tweet.get(tweet_id, []), key=lambda row: str(row["media_id"]))
+        if images:
+            image_vectors = np.asarray([row["vector"] for row in images], dtype=np.float32)
+            centroid = _normalize_rows(np, image_vectors.mean(axis=0, keepdims=True))[0]
+            image_vectors = _normalize_rows(np, image_vectors)
+            best = int(np.argmax(image_vectors @ centroid))
+            best_images[tweet_id] = str(images[best]["media_id"])
+            shared.append(centroid)
+        else:
+            shared.append(np.asarray(provider.query_embed(text), dtype=np.float32))
+
+    shared_vectors = _normalize_rows(np, np.stack(shared))
+    fused = np.concatenate(
+        (
+            math.sqrt(0.4) * _normalize_rows(np, text_vectors),
+            math.sqrt(0.6) * shared_vectors,
+        ),
+        axis=1,
+    )
+    return fused, best_images, int(fused.shape[1])
+
+
+def _map_vectors(
+    np: Any,
+    index_dir: Path,
+    tweet_ids: list[str],
+    texts: list[str],
+    text_vectors: Any,
+) -> tuple[Any, dict[str, str], int]:
+    try:
+        return _fused_vectors(np, index_dir, tweet_ids, texts, text_vectors)
+    except (
+        EmbeddingModelUnavailable,
+        OptionalFeatureUnavailable,
+        OSError,
+        RuntimeError,
+        ValueError,
+    ):
+        return text_vectors, {}, int(text_vectors.shape[1])
+
+
 def _project(np: Any, vectors: Any) -> Any:
     centered = vectors - vectors.mean(axis=0, keepdims=True)
     covariance = centered.T @ centered / max(len(centered) - 1, 1)
@@ -220,7 +290,8 @@ def _script_json(value: Any) -> str:
 
 def build_memory_map(db: ArchiveDB, output: Path) -> MemoryMapResult:
     np = _optional_module("numpy", "bookmark memory map")
-    tweet_ids, vectors, dimensions = _tweet_vectors(db.path.parent / "lancedb")
+    index_dir = db.path.parent / "lancedb"
+    tweet_ids, vectors, dimensions = _tweet_vectors(index_dir)
     details_by_id = _metadata(db)
     keep = [index for index, tweet_id in enumerate(tweet_ids) if tweet_id in details_by_id]
     if len(keep) < 3:
@@ -229,12 +300,19 @@ def build_memory_map(db: ArchiveDB, output: Path) -> MemoryMapResult:
         )
     tweet_ids = [tweet_ids[index] for index in keep]
     vectors = vectors[keep]
+    details = [details_by_id[tweet_id] for tweet_id in tweet_ids]
+    vectors, best_images, dimensions = _map_vectors(
+        np,
+        index_dir,
+        tweet_ids,
+        [str(detail["text"]) for detail in details],
+        vectors,
+    )
     coordinates = _project(np, vectors)
     cluster_count = min(10, max(3, round(math.sqrt(len(tweet_ids) / 18))))
     assignment_array = _clusters(np, vectors, cluster_count)
     assignments = [int(value) for value in assignment_array]
     nearest = _neighbors(np, vectors)
-    details = [details_by_id[tweet_id] for tweet_id in tweet_ids]
     labels = _cluster_labels(details, assignments, cluster_count)
 
     revision_order = sorted(
@@ -257,6 +335,7 @@ def build_memory_map(db: ArchiveDB, output: Path) -> MemoryMapResult:
                 "display": str(detail["display_name"]),
                 "date": detail["first_bookmarked_at"] or detail["created_at"] or "",
                 "media": bool(detail["has_media"]),
+                "visual_media_id": best_images.get(tweet_id),
                 "link": bool(detail["has_link"]),
                 "position": [round(float(value), 5) for value in coordinates[index]],
                 "cluster": assignments[index],

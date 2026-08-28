@@ -176,3 +176,7 @@ class LanceVisualIndex:
             if len(output) >= limit:
                 break
         return output
+
+    def image_vectors(self) -> list[dict[str, Any]]:
+        table = self._open_table()
+        return [] if table is None else table.to_arrow().to_pylist()

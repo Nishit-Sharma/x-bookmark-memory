@@ -2,11 +2,13 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 from typer.testing import CliRunner
 
 from xbookmark.cli import app
 from xbookmark.db import ArchiveDB
 from xbookmark.ingest.sync import SyncSummary
+from xbookmark.memory_map import _project
 from xbookmark.models import SearchQuery, SourceAuthor, SourceBookmark
 
 
@@ -171,6 +173,52 @@ def test_map_syncs_builds_private_html_opens_and_exits(tmp_path: Path, monkeypat
         "xbookmark.memory_map._tweet_vectors",
         lambda _index_dir: ([str(800 + index) for index in range(5)], vectors, 4),
     )
+    visual_rows = [
+        {
+            "media_id": "image-a",
+            "parent_tweet_id": "800",
+            "text_model_id": "Qdrant/clip-ViT-B-32-text",
+            "image_model_id": "Qdrant/clip-ViT-B-32-vision",
+            "dimension": 512,
+            "vector": [2.0] + [0.0] * 511,
+        },
+        {
+            "media_id": "image-b",
+            "parent_tweet_id": "800",
+            "text_model_id": "Qdrant/clip-ViT-B-32-text",
+            "image_model_id": "Qdrant/clip-ViT-B-32-vision",
+            "dimension": 512,
+            "vector": [0.0, 1.0] + [0.0] * 510,
+        },
+        {
+            "media_id": "image-c",
+            "parent_tweet_id": "801",
+            "text_model_id": "Qdrant/clip-ViT-B-32-text",
+            "image_model_id": "Qdrant/clip-ViT-B-32-vision",
+            "dimension": 512,
+            "vector": [0.0, 0.0, 1.0] + [0.0] * 509,
+        },
+    ]
+
+    class FixtureVisualProvider:
+        text_model_id = "Qdrant/clip-ViT-B-32-text"
+        image_model_id = "Qdrant/clip-ViT-B-32-vision"
+        dimension = 512
+
+        def query_embed(self, text: str) -> list[float]:
+            return [float(len(text))] + [1.0] * 511
+
+    monkeypatch.setattr("xbookmark.memory_map.FastEmbedVisualProvider", FixtureVisualProvider)
+    monkeypatch.setattr(
+        "xbookmark.memory_map.LanceVisualIndex.image_vectors", lambda _index: visual_rows
+    )
+    projected: list[np.ndarray] = []
+
+    def capture_project(np_module, values):
+        projected.append(values.copy())
+        return _project(np_module, values)
+
+    monkeypatch.setattr("xbookmark.memory_map._project", capture_project)
     monkeypatch.setattr("xbookmark.cli._run_sync", lambda *_args, **_kwargs: SyncSummary(updated=1))
     opened: list[str] = []
     monkeypatch.setattr("xbookmark.cli.webbrowser.open", opened.append)
@@ -183,7 +231,7 @@ def test_map_syncs_builds_private_html_opens_and_exits(tmp_path: Path, monkeypat
 
     assert result.exit_code == 0, result.output
     assert "sync: inserted=0 updated=1" in result.output
-    assert "bookmarks=5 dimensions=4 clusters=3" in result.output
+    assert "bookmarks=5 dimensions=516 clusters=3" in result.output
     assert opened == [output.resolve().as_uri()]
     document = output.read_text(encoding="utf-8")
     assert "three@0.180.0" in document
@@ -193,6 +241,13 @@ def test_map_syncs_builds_private_html_opens_and_exits(tmp_path: Path, monkeypat
     encoded = encoded.split("</script>", 1)[0]
     payload = json.loads(encoded)
     assert len(payload["bookmarks"]) == 5
+    assert payload["bookmarks"][0]["visual_media_id"] == "image-a"
+    assert payload["bookmarks"][1]["visual_media_id"] == "image-c"
+    assert all(item["visual_media_id"] is None for item in payload["bookmarks"][2:])
+    assert np.linalg.norm(projected[0][0, :4]) == pytest.approx(0.4**0.5)
+    assert projected[0][0, 4] == pytest.approx(0.6**0.5 * 2 / 5**0.5)
+    assert projected[0][0, 5] == pytest.approx(0.6**0.5 / 5**0.5)
+    assert np.linalg.norm(projected[0][2, 4:]) == pytest.approx(0.6**0.5)
     assert all(len(item["neighbors"]) == 4 for item in payload["bookmarks"])
     assert all(index not in item["neighbors"] for index, item in enumerate(payload["bookmarks"]))
     radii = [sum(value**2 for value in item["position"]) ** 0.5 for item in payload["bookmarks"]]
