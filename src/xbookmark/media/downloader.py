@@ -9,7 +9,12 @@ from urllib.parse import urlparse
 
 import httpx
 
-from xbookmark.enrich.links import Resolver, assert_public_http_url, socket_resolver
+from xbookmark.enrich.links import (
+    Resolver,
+    assert_public_http_url,
+    resolve_public_http_target,
+    socket_resolver,
+)
 from xbookmark.media.manifest import content_path, sanitize_extension
 
 
@@ -82,13 +87,19 @@ class MediaDownloader:
         hasher = hashlib.sha256()
         size = 0
         try:
-            with os.fdopen(fd, "wb") as out, httpx.Client(
-                timeout=self.timeout_seconds, follow_redirects=False
-            ) as client:
+            with (
+                os.fdopen(fd, "wb") as out,
+                httpx.Client(timeout=self.timeout_seconds, follow_redirects=False) as client,
+            ):
                 current = url
                 for _ in range(6):
-                    assert_public_http_url(current, resolver=self.resolver)
-                    with client.stream("GET", current) as response:
+                    target = resolve_public_http_target(current, resolver=self.resolver)
+                    with client.stream(
+                        "GET",
+                        target.url,
+                        headers={"Host": target.host_header},
+                        extensions={"sni_hostname": target.sni_hostname},
+                    ) as response:
                         if response.is_redirect:
                             location = response.headers.get("location")
                             if not location:

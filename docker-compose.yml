@@ -1,14 +1,7 @@
 services:
-  scheduler:
+  sync:
     build: .
-    restart: unless-stopped
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        while true; do
-          xbookmark sync --enrich-budget 100
-          sleep 10800
-        done
+    command: ["sync", "--no-enrich"]
     environment:
       XBOOKMARK_DATA_DIR: /data
       XBOOKMARK_SOURCE_ADAPTER: ${XBOOKMARK_SOURCE_ADAPTER:-tweetxvault}

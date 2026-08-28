@@ -18,6 +18,9 @@ class Settings(BaseModel):
     source_adapter: str = "tweetxvault"
     tweetxvault_executable: str = "tweetxvault"
     tweetxvault_export_path: Path | None = None
+    tweetxvault_browser: str | None = None
+    tweetxvault_profile_path: Path | None = None
+    tweetxvault_timeout_seconds: float = 300.0
     x_api_user_id: str | None = None
     x_api_access_token: str | None = None
     enrichment_concurrency: int = 4
@@ -31,7 +34,7 @@ class Settings(BaseModel):
     vision_model: str | None = "gpt-5.6-luna"
 
     @classmethod
-    def load(cls, config_path: Path | None = None) -> "Settings":
+    def load(cls, config_path: Path | None = None) -> Settings:
         defaults = ArchivePaths.defaults()
         path = config_path or defaults.config_path
         values: dict[str, Any] = {}
@@ -47,6 +50,9 @@ class Settings(BaseModel):
             "XBOOKMARK_SOURCE_ADAPTER": ("source_adapter", str),
             "XBOOKMARK_TWEETXVAULT_EXECUTABLE": ("tweetxvault_executable", str),
             "XBOOKMARK_TWEETXVAULT_EXPORT_PATH": ("tweetxvault_export_path", Path),
+            "XBOOKMARK_TWEETXVAULT_BROWSER": ("tweetxvault_browser", str),
+            "XBOOKMARK_TWEETXVAULT_PROFILE_PATH": ("tweetxvault_profile_path", Path),
+            "XBOOKMARK_TWEETXVAULT_TIMEOUT_SECONDS": ("tweetxvault_timeout_seconds", float),
             "XBOOKMARK_X_API_USER_ID": ("x_api_user_id", str),
             "XBOOKMARK_X_API_ACCESS_TOKEN": ("x_api_access_token", str),
         }

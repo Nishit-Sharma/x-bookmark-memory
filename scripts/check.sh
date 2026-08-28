@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
-python3 -m pytest -q
-ruff check src tests
-ruff format --check src tests
-mypy src/xbookmark
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+PYTHON=${PYTHON:-"$ROOT/.venv/bin/python"}
+
+"$PYTHON" -m pytest -q
+"$PYTHON" -m ruff check src tests
+"$PYTHON" -m ruff format --check src tests
+"$PYTHON" -m mypy src/xbookmark

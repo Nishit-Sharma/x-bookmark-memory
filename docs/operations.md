@@ -12,17 +12,20 @@ xbookmark sync --enrich-budget 100
 
 To use the official X API instead, set `XBOOKMARK_SOURCE_ADAPTER=official_api`, `XBOOKMARK_X_API_USER_ID`, and `XBOOKMARK_X_API_ACCESS_TOKEN`. The token needs `bookmark.read`, `tweet.read`, and `users.read` scopes.
 
-## Run every three hours
+## Agent request lifecycle
 
-For cron:
+Use one command when a request mentions your bookmarks:
 
-```cron
-0 */3 * * * /absolute/path/to/xbookmark sync --enrich-budget 100
+```sh
+xbookmark recall 'query terms' --limit 12
 ```
 
-On Linux or macOS, `scripts/install-service.sh` installs the user-level systemd timer or LaunchAgent. It does not require root access.
+`recall` performs a foreground sync, searches only after that sync succeeds,
+prints JSON results, and exits. Inspect a result with `xbookmark show <tweet-id>`.
+No MCP server or background worker is involved.
 
-Docker Compose runs the same command every 10,800 seconds. Put the required authentication values in the Compose environment and mount the archive at `/data`.
+Do not install cron, launchd, or systemd jobs for this project. The optional
+Compose path is also one-shot: `docker compose run --rm sync`.
 
 ## Check the archive
 
@@ -30,7 +33,7 @@ Docker Compose runs the same command every 10,800 seconds. Put the required auth
 xbookmark doctor
 ```
 
-Missing LanceDB, FastEmbed, MCP, Tesseract, or ffmpeg appears as a warning. SQLite integrity or an unwritable data directory appears as an error.
+Missing LanceDB, FastEmbed, Tesseract, or ffmpeg appears as a warning. SQLite integrity or an unwritable data directory appears as an error.
 
 ## Back up and restore
 

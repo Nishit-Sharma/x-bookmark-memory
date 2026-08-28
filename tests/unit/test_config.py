@@ -14,7 +14,22 @@ def test_environment_overrides_toml(tmp_path: Path, monkeypatch) -> None:
     assert settings.log_level == "INFO"
 
 
-def test_official_api_credentials_are_read_from_environment_only(tmp_path: Path, monkeypatch) -> None:
+def test_tweetxvault_browser_settings_are_read_from_environment(
+    tmp_path: Path, monkeypatch
+) -> None:
+    profile = tmp_path / "Default"
+    monkeypatch.setenv("XBOOKMARK_TWEETXVAULT_BROWSER", "helium")
+    monkeypatch.setenv("XBOOKMARK_TWEETXVAULT_PROFILE_PATH", str(profile))
+
+    settings = Settings.load(tmp_path / "missing.toml")
+
+    assert settings.tweetxvault_browser == "helium"
+    assert settings.tweetxvault_profile_path == profile
+
+
+def test_official_api_credentials_are_read_from_environment_only(
+    tmp_path: Path, monkeypatch
+) -> None:
     monkeypatch.setenv("XBOOKMARK_X_API_USER_ID", "123")
     monkeypatch.setenv("XBOOKMARK_X_API_ACCESS_TOKEN", "secret-token")
     monkeypatch.setenv("XBOOKMARK_SOURCE_ADAPTER", "official_api")

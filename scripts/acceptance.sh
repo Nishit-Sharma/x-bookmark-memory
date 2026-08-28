@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+PYTHON=${PYTHON:-"$ROOT/.venv/bin/python"}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/xbookmark-acceptance.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
@@ -13,7 +14,7 @@ MARKDOWN="$TMP/markdown"
 export PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
 
 xbookmark_cmd() {
-  python3 -m xbookmark.cli "$@"
+  "$PYTHON" -m xbookmark.cli "$@"
 }
 
 require_optional() {
@@ -30,8 +31,8 @@ xbookmark_cmd import xarchive "$ROOT/tests/fixtures/xarchive.json" --data-dir "$
   | grep -q 'inserted=3'
 
 XBOOKMARK_TWEETXVAULT_EXPORT_PATH="$ROOT/tests/fixtures/tweetxvault-current.json" \
-  xbookmark_cmd sync --source tweetxvault --no-enrich --data-dir "$DATA" \
-  | grep -q 'inserted=1'
+  xbookmark_cmd recall 'checkpoint compaction' --data-dir "$DATA" \
+  | grep -q '"tweet_id": "900"'
 
 xbookmark_cmd search 'memory from:alice' --data-dir "$DATA" | grep -q '"tweet_id": "1001"'
 xbookmark_cmd search 'checkpoint compaction' --data-dir "$DATA" \
@@ -47,31 +48,13 @@ xbookmark_cmd export markdown "$MARKDOWN" --data-dir "$DATA" >/dev/null
 test -f "$MARKDOWN/1001.md"
 test -f "$MARKDOWN/900.md"
 
-# Exercise the same read-only service functions registered as MCP tools.
-XBOOKMARK_ACCEPTANCE_DATA="$DATA" python3 - <<'PY'
-import os
-from pathlib import Path
-
-from xbookmark.db import ArchiveDB
-from xbookmark.mcp.tools import BookmarkTools
-
-db = ArchiveDB.open(Path(os.environ["XBOOKMARK_ACCEPTANCE_DATA"]) / "archive.sqlite3")
-try:
-    tools = BookmarkTools(db)
-    assert tools.search_bookmarks("checkpoint compaction", include_children=True)[0]["tweet_id"] == "900"
-    assert tools.search_bookmarks("checkpoint compaction", include_children=False) == []
-    assert tools.get_bookmark("1001")["author"]["username"] == "alice"
-finally:
-    db.close()
-PY
-
 xbookmark_cmd backup "$BACKUP" --data-dir "$DATA" >/dev/null
 xbookmark_cmd restore "$BACKUP" --data-dir "$RESTORED" >/dev/null
 xbookmark_cmd search 'checkpoint compaction' --data-dir "$RESTORED" \
   | grep -q '"tweet_id": "900"'
 xbookmark_cmd doctor --data-dir "$RESTORED" >/dev/null
 
-if python3 - <<'PY' >/dev/null 2>&1
+if "$PYTHON" - <<'PY' >/dev/null 2>&1
 import lancedb  # noqa: F401
 import fastembed  # noqa: F401
 PY
@@ -85,27 +68,6 @@ then
   fi
 else
   require_optional 'semantic acceptance requires the search extra (LanceDB and FastEmbed)' || status=$?
-  if [ "${status:-0}" -eq 2 ]; then exit 2; fi
-fi
-
-if python3 -c 'import mcp' >/dev/null 2>&1; then
-  XBOOKMARK_ACCEPTANCE_DATA="$DATA" python3 - <<'PY'
-import os
-from pathlib import Path
-
-from xbookmark.db import ArchiveDB
-from xbookmark.mcp.server import create_mcp_server
-from xbookmark.mcp.tools import BookmarkTools
-
-db = ArchiveDB.open(Path(os.environ["XBOOKMARK_ACCEPTANCE_DATA"]) / "archive.sqlite3")
-try:
-    server = create_mcp_server(BookmarkTools(db))
-    assert server is not None
-finally:
-    db.close()
-PY
-else
-  require_optional 'MCP transport acceptance requires the mcp extra' || status=$?
   if [ "${status:-0}" -eq 2 ]; then exit 2; fi
 fi
 

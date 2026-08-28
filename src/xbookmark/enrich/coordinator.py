@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Protocol
 
+from xbookmark.config import Settings
 from xbookmark.db import ArchiveDB
 from xbookmark.enrich.links import LinkExtractor
 from xbookmark.enrich.ocr import OCRProcessor, OCRResult
@@ -305,8 +306,7 @@ class EnrichmentCoordinator:
         return worker.run(limit=budget)
 
 
-def build_enrichment_coordinator(db: ArchiveDB, settings: "Settings") -> EnrichmentCoordinator:
-    from xbookmark.config import Settings
+def build_enrichment_coordinator(db: ArchiveDB, settings: Settings) -> EnrichmentCoordinator:
     from xbookmark.enrich.vision import build_vision_processor
 
     if not isinstance(settings, Settings):

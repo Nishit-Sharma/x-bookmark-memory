@@ -82,8 +82,8 @@ class OpenAIVisionProvider:
                                 "type": "input_text",
                                 "text": (
                                     "Describe this bookmarked image factually for later semantic "
-                                    "search. Include visible text, diagrams, UI labels, objects, and "
-                                    "relationships. Do not speculate beyond the image."
+                                    "search. Include visible text, diagrams, UI labels, objects, "
+                                    "and relationships. Do not speculate beyond the image."
                                 ),
                             },
                             {
@@ -104,9 +104,12 @@ class OpenAIVisionProvider:
             if not isinstance(item, dict):
                 continue
             for content in item.get("content", []):
-                if isinstance(content, dict) and content.get("type") == "output_text":
-                    if isinstance(content.get("text"), str):
-                        parts.append(content["text"])
+                if (
+                    isinstance(content, dict)
+                    and content.get("type") == "output_text"
+                    and isinstance(content.get("text"), str)
+                ):
+                    parts.append(content["text"])
         if not parts:
             raise RuntimeError("vision provider returned no output text")
         return "\n".join(parts)

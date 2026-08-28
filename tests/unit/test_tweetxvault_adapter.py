@@ -1,7 +1,10 @@
 import json
+import subprocess
 from pathlib import Path
 
-from xbookmark.ingest.tweetxvault import TweetxvaultSource
+import pytest
+
+from xbookmark.ingest.tweetxvault import TweetxvaultSource, normalize_tweetxvault_record
 
 
 def _payload(local_media: str | None = None) -> list[dict[str, object]]:
@@ -23,7 +26,7 @@ def _payload(local_media: str | None = None) -> list[dict[str, object]]:
                     "media_url": "https://pbs.twimg.com/media/a.jpg",
                     "local_path": local_media,
                     "width": 1200,
-                    "height": 800
+                    "height": 800,
                 }
             ],
             "urls": [
@@ -31,10 +34,10 @@ def _payload(local_media: str | None = None) -> list[dict[str, object]]:
                     "url": "https://t.co/abc",
                     "expanded_url": "https://example.com/post",
                     "display_url": "example.com/post",
-                    "resolved": {"canonical_url": "https://example.com/post"}
+                    "resolved": {"canonical_url": "https://example.com/post"},
                 }
             ],
-            "unknown_export_field": "kept"
+            "unknown_export_field": "kept",
         }
     ]
 
@@ -45,7 +48,9 @@ def test_tweetxvault_reads_current_json_export_and_local_media(tmp_path: Path) -
     export = tmp_path / "bookmarks.json"
     export.write_text(json.dumps(_payload(str(media))), encoding="utf-8")
 
-    row = list(TweetxvaultSource(export_path=export).iter_bookmarks(None))[0]
+    row = list(TweetxvaultSource(export_path=export, media_base_dir=tmp_path).iter_bookmarks(None))[
+        0
+    ]
 
     assert row.tweet_id == "7001"
     assert row.author.username == "agentbuilder"
@@ -59,7 +64,7 @@ def test_tweetxvault_reads_current_json_export_and_local_media(tmp_path: Path) -
 def test_tweetxvault_executable_syncs_bookmarks_before_export(tmp_path: Path, monkeypatch) -> None:
     calls: list[list[str]] = []
 
-    def fake_run(args, *, check, capture_output, text):
+    def fake_run(args, *, check, capture_output, text, timeout):
         calls.append(list(args))
         if "--out" in args:
             out = Path(args[args.index("--out") + 1])
@@ -76,7 +81,16 @@ def test_tweetxvault_executable_syncs_bookmarks_before_export(tmp_path: Path, mo
     rows = list(source.iter_bookmarks(None))
 
     assert rows[0].tweet_id == "7001"
-    assert calls[0] == ["tweetxvault", "sync", "bookmarks"]
+    assert calls[0] == [
+        "tweetxvault",
+        "sync",
+        "bookmarks",
+        "--skip-enrich",
+        "--skip-articles",
+        "--skip-media",
+        "--skip-unfurl",
+        "--skip-threads",
+    ]
     assert calls[1][:-1] == [
         "tweetxvault",
         "export",
@@ -86,6 +100,43 @@ def test_tweetxvault_executable_syncs_bookmarks_before_export(tmp_path: Path, mo
         "--out",
     ]
     assert Path(calls[1][-1]).name.startswith("xbookmark-tweetxvault-")
+
+
+def test_tweetxvault_passes_browser_profile_and_timeout(tmp_path: Path, monkeypatch) -> None:
+    calls: list[tuple[list[str], float]] = []
+
+    def fake_run(args, *, check, capture_output, text, timeout):
+        calls.append((list(args), timeout))
+        if "--out" in args:
+            Path(args[args.index("--out") + 1]).write_text(json.dumps(_payload()))
+
+    monkeypatch.setattr("xbookmark.ingest.tweetxvault.subprocess.run", fake_run)
+    list(
+        TweetxvaultSource(
+            executable="tweetxvault-helium",
+            browser="helium",
+            profile_path=tmp_path / "Default",
+            timeout_seconds=42,
+        ).iter_bookmarks(None)
+    )
+
+    assert calls[0] == (
+        [
+            "tweetxvault-helium",
+            "sync",
+            "bookmarks",
+            "--skip-enrich",
+            "--skip-articles",
+            "--skip-media",
+            "--skip-unfurl",
+            "--skip-threads",
+            "--browser",
+            "helium",
+            "--profile-path",
+            str(tmp_path / "Default"),
+        ],
+        42,
+    )
 
 
 def test_tweetxvault_accepts_current_nested_export_shape(tmp_path: Path) -> None:
@@ -107,6 +158,7 @@ def test_tweetxvault_accepts_current_nested_export_shape(tmp_path: Path) -> None
                     "collection": {
                         "type": "bookmark",
                         "added_at": "2026-08-23T10:00:00Z",
+                        "sort_index": "1874479423386405446",
                     },
                     "media": [
                         {
@@ -127,11 +179,14 @@ def test_tweetxvault_accepts_current_nested_export_shape(tmp_path: Path) -> None
         encoding="utf-8",
     )
 
-    row = list(TweetxvaultSource(export_path=export).iter_bookmarks(None))[0]
+    row = list(TweetxvaultSource(export_path=export, media_base_dir=tmp_path).iter_bookmarks(None))[
+        0
+    ]
 
     assert row.author.author_id == "88"
     assert row.author.username == "nested"
     assert row.bookmarked_at is not None
+    assert row.source_revision == "1874479423386405446"
     assert row.media[0].local_source_path == str(media)
 
 
@@ -157,3 +212,70 @@ def test_tweetxvault_resolves_relative_download_paths_from_its_data_dir(tmp_path
     )[0]
 
     assert row.media[0].local_source_path == str(media)
+
+
+def test_tweetxvault_rejects_local_media_outside_its_data_dir(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.jpg"
+    outside.write_bytes(b"photo")
+    data_dir = tmp_path / "tweetxvault-data"
+    data_dir.mkdir()
+    export = tmp_path / "bookmarks.json"
+    export.write_text(json.dumps(_payload(str(outside))), encoding="utf-8")
+
+    row = list(TweetxvaultSource(export_path=export, media_base_dir=data_dir).iter_bookmarks(None))[
+        0
+    ]
+
+    assert row.media[0].local_source_path is None
+
+
+def test_tweetxvault_drops_volatile_sync_timestamps() -> None:
+    payload = _payload()[0]
+    payload["synced_at"] = "2026-08-25T00:00:00Z"
+    payload["collection"] = {
+        "type": "bookmark",
+        "synced_at": "2026-08-25T00:00:00Z",
+    }
+    payload["raw_json"] = {
+        "views": {"count": "100"},
+        "legacy": {"favorite_count": 10, "full_text": "keep me"},
+    }
+
+    row = normalize_tweetxvault_record(payload)
+
+    assert "synced_at" not in row.raw_payload
+    assert "synced_at" not in row.raw_payload["collection"]
+    assert "views" not in row.raw_payload["raw_json"]
+    assert row.raw_payload["raw_json"]["legacy"] == {"full_text": "keep me"}
+
+
+def test_tweetxvault_checkpoint_ignores_volatile_sync_timestamps(tmp_path: Path) -> None:
+    export = tmp_path / "bookmarks.json"
+    payload = _payload()
+    payload[0]["collection"] = {"type": "bookmark", "synced_at": "first"}
+    export.write_text(json.dumps(payload), encoding="utf-8")
+    first = TweetxvaultSource(export_path=export)
+    assert len(list(first.iter_bookmarks(None))) == 1
+    checkpoint = first.checkpoint()
+
+    payload[0]["collection"]["synced_at"] = "second"
+    export.write_text(json.dumps(payload), encoding="utf-8")
+    second = TweetxvaultSource(export_path=export)
+
+    assert list(second.iter_bookmarks(checkpoint)) == []
+
+
+def test_tweetxvault_failure_gives_auth_recovery_without_command_output(monkeypatch) -> None:
+    def fail(*_args, **_kwargs):
+        raise subprocess.CalledProcessError(
+            1,
+            ["tweetxvault", "sync", "bookmarks"],
+            stderr="sensitive cookie details",
+        )
+
+    monkeypatch.setattr("xbookmark.ingest.tweetxvault.subprocess.run", fail)
+
+    with pytest.raises(RuntimeError, match="tweetxvault auth check") as error:
+        list(TweetxvaultSource(executable="tweetxvault").iter_bookmarks(None))
+
+    assert "sensitive cookie details" not in str(error.value)

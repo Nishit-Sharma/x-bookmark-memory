@@ -16,7 +16,11 @@ def build_thread_document(db: ArchiveDB, tweet_id: str) -> str:
     text = "\n\n".join(lines)
     document_id = f"thread:{conversation_id}"
     content_hash = canonical_json_hash(
-        {"conversation_id": conversation_id, "posts": [post["tweet_id"] for post in posts], "text": text}
+        {
+            "conversation_id": conversation_id,
+            "posts": [post["tweet_id"] for post in posts],
+            "text": text,
+        }
     )
     db.upsert_document(
         document_id,

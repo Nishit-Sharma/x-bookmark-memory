@@ -43,9 +43,7 @@ def _sha256(path: Path) -> str:
 
 
 def _redact_config(text: str) -> str:
-    secret_key = re.compile(
-        r"(?i)(token|secret|password|api[_-]?key|auth[_-]?token|ct0|cookie)"
-    )
+    secret_key = re.compile(r"(?i)(token|secret|password|api[_-]?key|auth[_-]?token|ct0|cookie)")
     output: list[str] = []
     for line in text.splitlines():
         if "=" not in line:
@@ -135,7 +133,9 @@ def create_backup(
             with tarfile.open(temporary, "w:gz") as archive:
                 for file in sorted(staging.rglob("*")):
                     if file.is_file():
-                        archive.add(file, arcname=file.relative_to(staging).as_posix(), recursive=False)
+                        archive.add(
+                            file, arcname=file.relative_to(staging).as_posix(), recursive=False
+                        )
             os.replace(temporary, destination)
         finally:
             temporary.unlink(missing_ok=True)
@@ -177,10 +177,10 @@ def restore_backup(archive: Path, destination_root: Path) -> None:
         previous: Path | None = None
         try:
             for name, item in expected.items():
-                member = safe_members.get(_safe_member_name(name))
-                if member is None:
+                archive_member = safe_members.get(_safe_member_name(name))
+                if archive_member is None:
                     raise ValueError(f"backup is missing manifest file: {name}")
-                source = bundle.extractfile(member)
+                source = bundle.extractfile(archive_member)
                 if source is None:
                     raise ValueError(f"backup file could not be read: {name}")
                 target = staging / Path(name)
@@ -191,7 +191,9 @@ def restore_backup(archive: Path, destination_root: Path) -> None:
                     raise ValueError(f"backup hash mismatch: {name}")
 
             if destination_root.exists():
-                previous = Path(tempfile.mkdtemp(prefix=f".{destination_root.name}.previous-", dir=parent))
+                previous = Path(
+                    tempfile.mkdtemp(prefix=f".{destination_root.name}.previous-", dir=parent)
+                )
                 previous.rmdir()
                 os.replace(destination_root, previous)
             os.replace(staging, destination_root)

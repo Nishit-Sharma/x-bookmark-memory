@@ -1,6 +1,6 @@
 # X Bookmark Memory
 
-X Bookmark Memory turns your X bookmarks into a private archive that an agent can search. It keeps the original post data, author metadata, folders, links, media references, X Article text, and enrichment results in a local SQLite database. Downloaded media is stored by SHA-256. Optional LanceDB and FastEmbed indexing adds semantic retrieval without making the vector index the source of truth.
+X Bookmark Memory turns your X bookmarks into a private archive that an agent can search on demand. It keeps the original post data, author metadata, folders, links, media references, X Article text, and enrichment results in a local SQLite database. Downloaded media is stored by SHA-256. Optional LanceDB and FastEmbed indexing adds semantic retrieval without making the vector index the source of truth.
 
 The default sync path uses [tweetxvault](https://github.com/lhl/tweetxvault). You can also import xarchive or Scrollmark JSON, or use the official X bookmarks API with your own OAuth token.
 
@@ -25,7 +25,18 @@ SQLite FTS searches all of these documents in the base install. The `search` ext
 
 Python 3.12 or newer is required.
 
-From a source checkout, install the complete local setup, including semantic search, enrichment, transcription, MCP, and tweetxvault:
+For the intended Codex workflow, install the foreground-only CLI and personal
+skill:
+
+```sh
+./scripts/install-agent.sh
+xbookmark doctor
+```
+
+This installs no MCP configuration, cron job, LaunchAgent, systemd unit, Docker
+service, or other background process.
+
+From a source checkout, install the complete local setup, including semantic search, enrichment, transcription, and tweetxvault:
 
 ```sh
 cd x-bookmark-memory
@@ -48,7 +59,6 @@ Add only what you need:
 .venv/bin/pip install -e '.[search]'
 .venv/bin/pip install -e '.[enrich]'
 .venv/bin/pip install -e '.[transcribe]'
-.venv/bin/pip install -e '.[mcp]'
 ```
 
 ## Import an existing export
@@ -68,7 +78,7 @@ xbookmark import scrollmark ~/Downloads/scrollmark.json
 
 Imports are idempotent. Re-importing the same source does not create duplicate bookmarks, raw records, or child documents.
 
-## Sync continuously with tweetxvault
+## Sync on demand with tweetxvault
 
 Set up tweetxvault using its own authentication flow first. X Bookmark Memory does not copy tweetxvault cookies or session credentials into its archive.
 
@@ -76,6 +86,13 @@ Then run:
 
 ```sh
 xbookmark sync --enrich-budget 100
+```
+
+For agent retrieval, use the single foreground command that syncs, searches,
+and exits:
+
+```sh
+xbookmark recall 'design system navigation' --limit 12
 ```
 
 When the executable adapter is active, the command first runs `tweetxvault sync bookmarks` and then asks tweetxvault for its current bookmarks JSON export, normalizes it, archives the raw rows, imports existing local media when the export gives a usable path, and queues enrichment. The source checkpoint commits with the bookmark batch, so a failed sync can be rerun safely.
@@ -163,60 +180,26 @@ xbookmark enrich --budget 100
 
 `OPENAI_API_KEY` can be used instead of `XBOOKMARK_VISION_API_KEY`. The archive records the provider, model, and input content hash for an external description. The implementation requests non-persistent API processing with `store: false`.
 
-## Give an agent access through MCP
+## Give an agent access without a server
 
-Install the `mcp` extra, then configure an MCP host to launch the command over stdio. A generic configuration looks like this:
+`scripts/install-agent.sh` installs the `x-bookmarks` skill. Whenever you refer
+to your X bookmarks, the skill runs `xbookmark recall`, inspects the best
+matches with `xbookmark show`, and exits. This is the recommended path because
+there is no server lifecycle or scheduled job to manage.
 
-```json
-{
-  "mcpServers": {
-    "x-bookmarks": {
-      "command": "/absolute/path/to/.venv/bin/xbookmark",
-      "args": ["mcp"]
-    }
-  }
-}
-```
+The canonical skill source is [`skills/x-bookmarks/SKILL.md`](skills/x-bookmarks/SKILL.md).
 
-The server exposes only read operations:
 
-- `search_bookmarks`
-- `get_bookmark`
-- `get_thread`
-- `search_authors`
-- `search_linked_content`
-- `get_media_text`
-- `find_related`
+## No background services
 
-`search_bookmarks` searches child documents by default, which means an agent can recover a bookmark from OCR, a transcript, an X Article, or a crawled page even when the tweet text does not contain the query. Set `include_children=false` to restrict retrieval to tweet documents. If semantic-search packages are missing, MCP still starts with exact SQLite retrieval. `find_related` needs the semantic index.
-
-A useful agent instruction is:
-
-> Search my X bookmark memory before and during web research. Prefer sources I saved when they are relevant, inspect the underlying bookmark or linked content before relying on it, and tell me when a claim comes from my archive rather than the live web.
-
-## Run sync every three hours
-
-Linux and macOS can install the included user-level scheduler:
+This project intentionally provides no scheduler installer. Sync happens only
+when `sync` or `recall` is invoked. The Compose service is also one-shot:
 
 ```sh
-./scripts/install-service.sh
+docker compose run --rm sync
 ```
 
-Linux uses a systemd user timer. macOS uses a LaunchAgent. Neither path requires root access.
-
-Cron equivalent:
-
-```cron
-0 */3 * * * /absolute/path/to/xbookmark sync --enrich-budget 100
-```
-
-Docker Compose runs the same sync loop every 10,800 seconds:
-
-```sh
-docker compose up -d scheduler
-```
-
-See `docs/operations.md` for service and backup details.
+See `docs/operations.md` for the exact command lifecycle and backup details.
 
 ## Back up and export
 
@@ -277,12 +260,11 @@ SQLite corruption or an unusable data path is an error. Missing optional package
 For development verification:
 
 ```sh
-python3 -m pytest -q
 bash scripts/check.sh
 XBOOKMARK_ALLOW_OPTIONAL_SKIPS=1 bash scripts/acceptance.sh
 ```
 
-`check.sh` is intentionally strict and requires the development extras, including Ruff and mypy. The acceptance script can skip semantic-index and MCP-transport checks only when `XBOOKMARK_ALLOW_OPTIONAL_SKIPS=1` is set.
+`check.sh` is intentionally strict and requires the development extras, including Ruff and mypy. The acceptance script can skip semantic-index checks only when `XBOOKMARK_ALLOW_OPTIONAL_SKIPS=1` is set.
 
 ## Storage model
 

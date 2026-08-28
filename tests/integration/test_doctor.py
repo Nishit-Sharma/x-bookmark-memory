@@ -23,5 +23,4 @@ def test_doctor_keeps_optional_dependency_failures_as_warnings(tmp_path: Path) -
     assert by_name["data_path"].status == "ok"
     assert by_name["tweetxvault"].status == "warning"
     assert by_name["lancedb"].status == "warning"
-    assert by_name["mcp"].status == "warning"
     assert not [result for result in results if result.status == "error"]

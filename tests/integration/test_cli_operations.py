@@ -20,9 +20,7 @@ def test_cli_export_backup_restore_and_doctor(tmp_path: Path, fixture_dir: Path)
     assert jsonl.exists()
 
     markdown = tmp_path / "markdown"
-    exported_md = runner.invoke(
-        app, ["export", "markdown", str(markdown), "--data-dir", str(data)]
-    )
+    exported_md = runner.invoke(app, ["export", "markdown", str(markdown), "--data-dir", str(data)])
     assert exported_md.exit_code == 0, exported_md.output
     assert len(list(markdown.glob("*.md"))) == 3
 
@@ -32,9 +30,7 @@ def test_cli_export_backup_restore_and_doctor(tmp_path: Path, fixture_dir: Path)
     assert backup.exists()
 
     restored = tmp_path / "restored"
-    restored_result = runner.invoke(
-        app, ["restore", str(backup), "--data-dir", str(restored)]
-    )
+    restored_result = runner.invoke(app, ["restore", str(backup), "--data-dir", str(restored)])
     assert restored_result.exit_code == 0, restored_result.output
     assert (restored / "archive.sqlite3").exists()
 

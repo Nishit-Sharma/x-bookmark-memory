@@ -34,10 +34,14 @@ class JobQueue:
         with self.db.connection:
             cursor = self.db.connection.execute(
                 """
-                INSERT OR IGNORE INTO jobs
+                INSERT INTO jobs
                     (operation_key, kind, payload_json, status, retry_count, available_at,
                      created_at, updated_at)
                 VALUES (?, ?, ?, 'queued', 0, ?, ?, ?)
+                ON CONFLICT(operation_key) DO UPDATE SET
+                    status='queued', retry_count=0, available_at=excluded.available_at,
+                    error_class=NULL, error_message=NULL, updated_at=excluded.updated_at
+                WHERE jobs.status='failed'
                 """,
                 (operation_key, kind, json.dumps(payload, sort_keys=True), now, now, now),
             )
@@ -62,11 +66,19 @@ class JobQueue:
             raise KeyError(job_id)
         return self._row(row)
 
-    def claim(self, *, limit: int) -> list[JobRecord]:
+    def claim(
+        self, *, limit: int, stale_after: timedelta = timedelta(minutes=15)
+    ) -> list[JobRecord]:
         if limit <= 0:
             return []
         now = _now().isoformat()
+        stale_before = (_now() - stale_after).isoformat()
         with self.db.connection:
+            self.db.connection.execute(
+                "UPDATE jobs SET status='queued', available_at=?, updated_at=? "
+                "WHERE status='running' AND updated_at < ?",
+                (now, now, stale_before),
+            )
             rows = self.db.connection.execute(
                 """
                 SELECT * FROM jobs
@@ -86,7 +98,8 @@ class JobQueue:
     def complete(self, job_id: int) -> None:
         with self.db.connection:
             self.db.connection.execute(
-                "UPDATE jobs SET status='completed', updated_at=?, error_class=NULL, error_message=NULL WHERE id=?",
+                "UPDATE jobs SET status='completed', updated_at=?, "
+                "error_class=NULL, error_message=NULL WHERE id=?",
                 (_now().isoformat(), job_id),
             )
 
@@ -98,12 +111,13 @@ class JobQueue:
             available = _now()
         else:
             status = "queued"
-            available = _now() + timedelta(seconds=min(2 ** retries, 60))
+            available = _now() + timedelta(seconds=min(2**retries, 60))
         with self.db.connection:
             self.db.connection.execute(
                 """
                 UPDATE jobs
-                SET status=?, retry_count=?, error_class=?, error_message=?, available_at=?, updated_at=?
+                SET status=?, retry_count=?, error_class=?, error_message=?,
+                    available_at=?, updated_at=?
                 WHERE id=?
                 """,
                 (

@@ -6,7 +6,6 @@ from xbookmark.cli import app
 from xbookmark.db import ArchiveDB
 from xbookmark.ingest.xarchive import XArchiveSource
 
-
 runner = CliRunner()
 
 
@@ -35,7 +34,9 @@ def test_related_explains_missing_search_extra(tmp_path: Path, fixture_dir: Path
     assert "semantic search is unavailable" in result.output
 
 
-def test_hybrid_if_available_returns_none_when_search_extra_is_missing(tmp_path: Path, monkeypatch) -> None:
+def test_hybrid_if_available_returns_none_when_search_extra_is_missing(
+    tmp_path: Path, monkeypatch
+) -> None:
     import xbookmark.cli as cli
 
     db = ArchiveDB.open(tmp_path / "archive.sqlite3")

@@ -1,6 +1,9 @@
 from pathlib import Path
 
+import pytest
+
 from xbookmark.db import ArchiveDB
+from xbookmark.index.embeddings import OptionalFeatureUnavailable
 from xbookmark.index.hybrid import HybridSearchBackend
 from xbookmark.ingest.xarchive import XArchiveSource
 from xbookmark.models import IndexHit, SearchQuery
@@ -15,7 +18,10 @@ class SemanticFixtureIndex(HybridSearchBackend):
                     document_id="tweet:1001",
                     parent_tweet_id="1001",
                     kind="tweet",
-                    text="Persistent memory for coding agents works better when the retrieval layer keeps provenance.",
+                    text=(
+                        "Persistent memory for coding agents works better when the retrieval "
+                        "layer keeps provenance."
+                    ),
                     dense_rank=1,
                     fused_score=0.9,
                 )
@@ -37,6 +43,7 @@ def test_search_service_hydrates_semantic_result_without_exact_keywords(
     assert results[0].tweet_id == "1001"
     assert results[0].dense_rank == 1
     assert results[0].matched_document_kind == "tweet"
+
 
 class RelatedFixtureIndex(HybridSearchBackend):
     def search(self, query: SearchQuery, limit: int) -> list[IndexHit]:
@@ -103,3 +110,49 @@ def test_hybrid_kind_filter_applies_to_document_hits(tmp_path: Path, fixture_dir
 
     assert [result.tweet_id for result in results] == ["1003"]
     assert results[0].matched_document_kind == "linked_page"
+
+
+def test_hybrid_search_never_exceeds_limit(tmp_path: Path, fixture_dir: Path) -> None:
+    db = ArchiveDB.open(tmp_path / "archive.sqlite3")
+    for bookmark in XArchiveSource(fixture_dir / "xarchive.json").iter_bookmarks(None):
+        db.upsert_source_bookmark(bookmark)
+
+    results = SearchService(db, hybrid_index=RelatedFixtureIndex()).search("memory", limit=1)
+
+    assert len(results) == 1
+
+
+def test_related_distinguishes_missing_bookmark_and_missing_index(
+    tmp_path: Path, fixture_dir: Path
+) -> None:
+    db = ArchiveDB.open(tmp_path / "archive.sqlite3")
+    for bookmark in XArchiveSource(fixture_dir / "xarchive.json").iter_bookmarks(None):
+        db.upsert_source_bookmark(bookmark)
+    service = SearchService(db)
+
+    with pytest.raises(KeyError):
+        service.related("missing")
+    with pytest.raises(OptionalFeatureUnavailable):
+        service.related("1001")
+
+
+def test_hybrid_filters_do_not_scan_the_whole_archive(
+    tmp_path: Path, fixture_dir: Path, monkeypatch
+) -> None:
+    db = ArchiveDB.open(tmp_path / "archive.sqlite3")
+    for bookmark in XArchiveSource(fixture_dir / "xarchive.json").iter_bookmarks(None):
+        db.upsert_source_bookmark(bookmark)
+    limits: list[int] = []
+    original = db.search
+
+    def recording_search(query: SearchQuery, limit: int = 20):
+        limits.append(limit)
+        return original(query, limit)
+
+    monkeypatch.setattr(db, "search", recording_search)
+
+    SearchService(db, hybrid_index=SemanticFixtureIndex()).search(
+        "long term context from:alice", limit=5
+    )
+
+    assert limits == [5]

@@ -63,12 +63,18 @@ class Doctor:
             )
         if self.settings.source_adapter == "official_api":
             if self.settings.x_api_user_id and self.settings.x_api_access_token:
-                return CheckResult(name="official_api", status="ok", message="OAuth settings present")
+                return CheckResult(
+                    name="official_api", status="ok", message="OAuth settings present"
+                )
             return CheckResult(
-                name="official_api", status="warning", message="OAuth user ID or access token missing"
+                name="official_api",
+                status="warning",
+                message="OAuth user ID or access token missing",
             )
         return CheckResult(
-            name="source", status="warning", message=f"unknown source: {self.settings.source_adapter}"
+            name="source",
+            status="warning",
+            message=f"unknown source: {self.settings.source_adapter}",
         )
 
     def run(self) -> list[CheckResult]:
@@ -76,14 +82,15 @@ class Doctor:
         for module, name, extra in (
             ("lancedb", "lancedb", "search"),
             ("fastembed", "fastembed", "search"),
-            ("mcp", "mcp", "mcp"),
         ):
             available = self.module_available(module)
             results.append(
                 CheckResult(
                     name=name,
                     status="ok" if available else "warning",
-                    message="available" if available else f"optional dependency missing; install [{extra}]",
+                    message="available"
+                    if available
+                    else f"optional dependency missing; install [{extra}]",
                 )
             )
         for binary, feature in (("tesseract", "ocr"), ("ffmpeg", "transcription")):

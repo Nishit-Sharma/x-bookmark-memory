@@ -31,7 +31,9 @@ class OneBookmarkSource:
 def test_sync_failure_before_checkpoint_commit_rolls_back_batch_and_resumes(tmp_path: Path) -> None:
     db_path = tmp_path / "archive.sqlite3"
     db = ArchiveDB.open(db_path)
-    service = SyncService(db, tmp_path, before_checkpoint=lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    service = SyncService(
+        db, tmp_path, before_checkpoint=lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
 
     with pytest.raises(RuntimeError, match="boom"):
         service.run(OneBookmarkSource(), source_name="test-source", enrich=False, enrich_budget=0)

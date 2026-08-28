@@ -14,12 +14,16 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_backup_restore_round_trip_verifies_database_media_and_redacts_config(tmp_path: Path) -> None:
+def test_backup_restore_round_trip_verifies_database_media_and_redacts_config(
+    tmp_path: Path,
+) -> None:
     source = tmp_path / "source"
     source.mkdir()
     config = tmp_path / "config.toml"
     config.write_text(
-        'source_adapter = "official_api"\nx_api_access_token = "do-not-back-up"\nlog_level = "INFO"\n',
+        'source_adapter = "official_api"\n'
+        'x_api_access_token = "do-not-back-up"\n'
+        'log_level = "INFO"\n',
         encoding="utf-8",
     )
     paths = ArchivePaths(data_dir=source, config_path=config)

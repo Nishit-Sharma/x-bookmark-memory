@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build a local-first archive that ingests X bookmarks, preserves raw records and media, enriches linked and media content, indexes it for keyword and semantic retrieval, and exposes read-only MCP tools for agents.
+**Goal:** Build a local-first archive that ingests X bookmarks, preserves raw records and media, enriches linked and media content, indexes it for keyword and semantic retrieval, and exposes foreground-only retrieval to agents.
 
-**Architecture:** SQLite is the canonical store. Source adapters normalize external bookmark formats into stable domain models, enrichment creates searchable child documents, and an index service mirrors document text into LanceDB when available. Search and MCP depend on repository interfaces rather than source-specific or index-specific implementation details, so the archive remains usable when an optional dependency or X ingestion method changes.
+**Architecture:** SQLite is the canonical store. Source adapters normalize external bookmark formats into stable domain models, enrichment creates searchable child documents, and an index service mirrors document text into LanceDB when available. The agent skill runs a foreground sync and search.
 
-**Tech Stack:** Python 3.12, Typer, Pydantic v2, SQLite, LanceDB, FastEmbed, FastMCP, HTTPX, Trafilatura, Pillow, optional pytesseract, optional faster-whisper, optional Playwright, pytest, Ruff, mypy.
+**Tech Stack:** Python 3.12, Typer, Pydantic v2, SQLite, LanceDB, FastEmbed, HTTPX, Trafilatura, Pillow, optional pytesseract, optional faster-whisper, optional Playwright, pytest, Ruff, mypy.
 
 **Spec:** `docs/superpowers/specs/2026-08-24-x-bookmark-memory-design.md`
 
@@ -19,7 +19,7 @@
 - Missing Tesseract, ffmpeg, faster-whisper, Playwright browsers, LanceDB, FastEmbed, or an external vision key must not block ingestion or exact SQLite search.
 - External vision enrichment is opt-in and records provider provenance.
 - Link crawling blocks localhost, RFC1918, link-local, loopback, and cloud metadata targets, including after redirects.
-- MCP is read-only and local by default.
+- The default agent workflow starts no server, scheduler, or background process.
 - Secrets never enter SQLite, LanceDB, normal logs, exports, or backup manifests.
 - Restore validates paths and hashes before replacing live data.
 - CI and tests use fixtures only and never call X.
@@ -35,7 +35,7 @@ pyproject.toml                         packaging, dependencies, CLI entry point,
 README.md                              install and first-run tutorial
 .env.example                          secret/config examples
 Dockerfile                            container image
-docker-compose.yml                    MCP and scheduled sync example
+docker-compose.yml                    one-shot sync example
 src/xbookmark/config.py               TOML/env settings
 src/xbookmark/paths.py                data/config path resolution
 src/xbookmark/models.py               source/domain/search Pydantic models
@@ -63,21 +63,19 @@ src/xbookmark/enrich/threads.py       synthetic thread documents
 src/xbookmark/enrich/coordinator.py   idempotent enrichment dispatch
 src/xbookmark/jobs/queue.py           durable unique-key job queue
 src/xbookmark/jobs/worker.py          bounded retry worker
-src/xbookmark/jobs/scheduler.py       process lock and schedule templates
-src/xbookmark/mcp/tools.py            read-only tool functions
-src/xbookmark/mcp/server.py           FastMCP registration/startup
 src/xbookmark/export/jsonl.py         portable export
 src/xbookmark/export/markdown.py      human-readable export
 src/xbookmark/export/backup.py        hash-verified backup and restore
 src/xbookmark/cli.py                  Typer command tree
 scripts/acceptance.sh                 end-to-end fixture acceptance test
 scripts/install-local.sh              local install helper
-scripts/install-service.sh            cron/launchd/systemd examples
+scripts/install-agent.sh              foreground CLI and personal skill installer
+skills/x-bookmarks/SKILL.md           on-demand sync/search workflow
 tests/fixtures/xarchive.json          representative bookmark corpus
 tests/fixtures/scrollmark.json        Scrollmark corpus
 tests/fixtures/page.html              linked-page extraction fixture
 tests/unit/*                          deterministic unit tests
-tests/integration/*                   archive/search/MCP/backup tests
+tests/integration/*                   archive/search/backup tests
 ```
 
 ---
@@ -179,7 +177,6 @@ dependencies = [
 search = ["lancedb>=0.17,<1", "fastembed>=0.4,<1"]
 enrich = ["trafilatura>=1.12,<3", "pillow>=10,<12", "pytesseract>=0.3,<1"]
 transcribe = ["faster-whisper>=1,<2"]
-mcp = ["mcp>=1.10,<2"]
 dev = ["pytest>=8,<9", "pytest-asyncio>=0.24,<1", "ruff>=0.8,<1", "mypy>=1.13,<2"]
 
 [project.scripts]
@@ -326,63 +323,6 @@ git commit -m "feat: add hybrid bookmark search"
 
 ---
 
-### Task 3: Read-only MCP agent interface
-
-**Files:**
-- Create: `src/xbookmark/mcp/__init__.py`
-- Create: `src/xbookmark/mcp/tools.py`
-- Create: `src/xbookmark/mcp/resources.py`
-- Create: `src/xbookmark/mcp/server.py`
-- Modify: `src/xbookmark/search/service.py`
-- Modify: `src/xbookmark/cli.py`
-- Create: `tests/integration/test_mcp_tools.py`
-
-**Interfaces:**
-- Produces plain Python tool functions `search_bookmarks`, `get_bookmark`, `get_thread`, `search_authors`, `search_linked_content`, `get_media_text`, and `find_related`.
-- Produces `create_mcp_server(settings: Settings) -> FastMCP`.
-- MCP functions return JSON-serializable Pydantic models and never expose mutation repositories.
-
-- [ ] **Step 1: Write failing direct-tool tests**
-
-```python
-def test_search_and_get_bookmark_are_read_only(seed_archive: ArchiveDB) -> None:
-    tools = BookmarkTools.from_db(seed_archive)
-    results = tools.search_bookmarks('agent memory', limit=5)
-    detail = tools.get_bookmark(results[0].tweet_id)
-    assert detail.tweet_id == results[0].tweet_id
-    assert not hasattr(tools, 'delete_bookmark')
-    assert not hasattr(tools, 'sync')
-```
-
-- [ ] **Step 2: Implement tool service independent of MCP transport**
-
-Keep FastMCP registration in `server.py`; `tools.py` is directly testable without a subprocess or network transport.
-
-- [ ] **Step 3: Register documented MCP tools**
-
-Use stdio by default. If HTTP transport is exposed by the installed MCP SDK, bind to `127.0.0.1` unless the user explicitly configures another address.
-
-- [ ] **Step 4: Add `xbookmark mcp`**
-
-The command initializes the archive read-only services and starts FastMCP.
-
-- [ ] **Step 5: Verify Task 3**
-
-```bash
-python -m pytest tests/integration/test_mcp_tools.py -q
-ruff check src tests
-mypy src/xbookmark
-```
-
-- [ ] **Step 6: Commit Task 3**
-
-```bash
-git add src/xbookmark/mcp src/xbookmark/search/service.py src/xbookmark/cli.py tests/integration/test_mcp_tools.py
-git commit -m "feat: expose bookmark memory over mcp"
-```
-
----
-
 ### Task 4: Media archive, safe link crawling, and durable enrichment jobs
 
 **Files:**
@@ -522,7 +462,7 @@ git commit -m "feat: enrich bookmarked media text"
 
 ---
 
-### Task 6: Scrollmark, tweetxvault continuous sync, and optional official X API
+### Task 6: Scrollmark, tweetxvault on-demand sync, and optional official X API
 
 **Files:**
 - Create: `src/xbookmark/ingest/scrollmark.py`
@@ -577,24 +517,24 @@ mypy src/xbookmark
 
 ```bash
 git add src/xbookmark/ingest src/xbookmark/db.py src/xbookmark/cli.py tests/fixtures/scrollmark.json tests/unit/test_scrollmark_adapter.py tests/unit/test_tweetxvault_adapter.py tests/integration/test_sync_resume.py
-git commit -m "feat: add continuous bookmark sync adapters"
+git commit -m "feat: add on-demand bookmark sync adapters"
 ```
 
 ---
 
-### Task 7: Export, verified backup/restore, doctor, scheduling, and containers
+### Task 7: Export, verified backup/restore, doctor, and one-shot containers
 
 **Files:**
 - Create: `src/xbookmark/export/__init__.py`
 - Create: `src/xbookmark/export/jsonl.py`
 - Create: `src/xbookmark/export/markdown.py`
 - Create: `src/xbookmark/export/backup.py`
-- Create: `src/xbookmark/jobs/scheduler.py`
 - Modify: `src/xbookmark/cli.py`
 - Create: `Dockerfile`
 - Create: `docker-compose.yml`
 - Create: `scripts/install-local.sh`
-- Create: `scripts/install-service.sh`
+- Create: `scripts/install-agent.sh`
+- Create: `skills/x-bookmarks/SKILL.md`
 - Create: `docs/architecture.md`
 - Create: `docs/operations.md`
 - Create: `tests/integration/test_backup_restore.py`
@@ -604,7 +544,7 @@ git commit -m "feat: add continuous bookmark sync adapters"
 - Produces `export_jsonl(db, path)`, `export_markdown(db, directory)`.
 - Produces `create_backup(paths, destination, include_secrets=False) -> BackupManifest`.
 - Produces `restore_backup(archive, destination_root) -> None` with pre-swap hash/path validation.
-- Produces `Doctor.run() -> list[CheckResult]` covering SQLite, paths, optional binaries, search index, source config, and MCP import/startup.
+- Produces `Doctor.run() -> list[CheckResult]` covering SQLite, paths, optional binaries, search index, and source config.
 
 - [ ] **Step 1: Write failing backup round-trip and doctor tests**
 
@@ -622,17 +562,20 @@ Create archive in a temporary location. Manifest entries contain relative path, 
 
 Reject absolute paths, `..` traversal, symlinks escaping the extraction root, unexpected manifest entries, and hash mismatches. Validate the complete temporary restore before swapping destination directories.
 
-- [ ] **Step 5: Implement doctor and schedule templates**
+- [ ] **Step 5: Implement doctor and the on-demand agent skill**
 
-Generate examples for cron every three hours, systemd timer, and macOS launchd. `doctor` reports missing optional tools as warnings, not archive failures.
+The skill runs a foreground sync before search and forbids cron, launchd,
+systemd, persistent containers, and automatic server startup. `doctor` reports
+missing optional tools as warnings, not archive failures.
 
 - [ ] **Step 6: Add CLI export/backup/restore/doctor commands**
 
 Match the command names in the design spec.
 
-- [ ] **Step 7: Add Docker image and Compose example**
+- [ ] **Step 7: Add Docker image and one-shot Compose example**
 
-Mount config/data as volumes. MCP uses stdio or localhost-only transport. Scheduler invokes `xbookmark sync --enrich-budget 100` every three hours rather than embedding scheduling inside MCP.
+Mount config/data as volumes. Compose runs one foreground sync with
+`docker compose run --rm sync`; it has no restart policy or sleep loop.
 
 - [ ] **Step 8: Verify Task 7**
 
@@ -645,7 +588,7 @@ mypy src/xbookmark
 - [ ] **Step 9: Commit Task 7**
 
 ```bash
-git add src/xbookmark/export src/xbookmark/jobs/scheduler.py src/xbookmark/cli.py Dockerfile docker-compose.yml scripts docs tests/integration/test_backup_restore.py tests/integration/test_doctor.py
+git add src/xbookmark/export src/xbookmark/cli.py Dockerfile docker-compose.yml scripts skills docs tests/integration/test_backup_restore.py tests/integration/test_doctor.py
 git commit -m "feat: add backup and operations tooling"
 ```
 
@@ -661,11 +604,11 @@ git commit -m "feat: add backup and operations tooling"
 
 **Interfaces:**
 - Acceptance script uses only documented CLI commands and fixture data.
-- README provides local install, optional extras, first import, search, enrichment, MCP configuration, tweetxvault sync, scheduling, backup, and privacy guidance.
+- README provides local install, optional extras, first import, search, enrichment, the on-demand skill, tweetxvault sync, backup, and privacy guidance.
 
 - [ ] **Step 1: Write the acceptance script before final cleanup**
 
-`scripts/acceptance.sh` must create a temporary config/data root, initialize it, import the xarchive fixture, enrich the local linked-page fixture, reindex, perform exact and semantic searches, verify the expected target, exercise MCP tool functions, create a backup, restore it to a second root, and run doctor.
+`scripts/acceptance.sh` must create a temporary config/data root, initialize it, import the xarchive fixture, enrich the local linked-page fixture, reindex, perform exact and semantic searches, verify the expected target, create a backup, restore it to a second root, and run doctor.
 
 - [ ] **Step 2: Run the acceptance script and capture any failures**
 
@@ -677,7 +620,7 @@ Expected at first: failure only where documentation/packaging wiring remains inc
 
 - [ ] **Step 3: Finish README and packaging metadata**
 
-Document the minimal install separately from optional semantic/MCP/media extras. State clearly that vision uploads are disabled by default and tweetxvault authentication is managed by tweetxvault, not stored by this project.
+Document the minimal install separately from optional semantic and media extras. State clearly that vision uploads are disabled by default and tweetxvault authentication is managed by tweetxvault, not stored by this project.
 
 - [ ] **Step 4: Run the entire test and static-check suite**
 
@@ -708,7 +651,7 @@ python -m venv /tmp/xbookmark-smoke
 /tmp/xbookmark-smoke/bin/xbookmark --help
 ```
 
-Expected: CLI help lists `init`, `sync`, `import`, `enrich`, `search`, `show`, `related`, `reindex`, `export`, `backup`, `restore`, `mcp`, and `doctor`.
+Expected: CLI help lists `init`, `recall`, `sync`, `import`, `enrich`, `search`, `show`, `related`, `reindex`, `export`, `backup`, `restore`, and `doctor`.
 
 - [ ] **Step 7: Commit Task 8**
 
@@ -721,6 +664,6 @@ git commit -m "docs: finish bookmark memory release"
 
 ## Plan self-review results
 
-- Spec coverage: all eight implementation-order phases map one-to-one to Tasks 1 through 8. Security, privacy, retry, checkpoint, backup, scheduling, optional-dependency, CLI, MCP, and acceptance requirements have explicit implementation and verification steps.
+- Spec coverage: the implementation phases cover security, privacy, retry, checkpoint, backup, on-demand lifecycle, optional-dependency, CLI, and acceptance requirements with explicit implementation and verification steps.
 - Placeholder scan: the plan contains no implementation placeholders. Optional functionality is represented by explicit adapters and failure behavior rather than deferred work.
-- Type consistency: source adapters return `SourceBookmark`; archive writes go through `ArchiveDB`; search callers consume `SearchService`; MCP consumes read-only search/detail services; enrichment operates through durable jobs and writes canonical SQLite documents before indexing.
+- Type consistency: source adapters return `SourceBookmark`; archive writes go through `ArchiveDB`; search callers consume `SearchService`; enrichment operates through durable jobs and writes canonical SQLite documents before indexing.
