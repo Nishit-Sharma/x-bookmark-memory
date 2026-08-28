@@ -48,6 +48,7 @@ def test_visual_index_is_idempotent_and_rebuild_replaces_rows(tmp_path: Path) ->
     assert table is not None
     rows = {row["media_id"]: row for row in table.to_arrow().to_pylist()}
     assert set(rows) == {"m1", "m2"}
+    assert index.indexed_media_ids() == {"m1", "m2"}
     assert rows["m1"]["source_hash"] == "c" * 64
     assert rows["m1"]["dimension"] == 512
 

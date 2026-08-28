@@ -114,3 +114,9 @@ class LanceVisualIndex:
 
     def is_available(self) -> bool:
         return self._open_table() is not None
+
+    def indexed_media_ids(self) -> set[str]:
+        table = self._open_table()
+        if table is None:
+            return set()
+        return {str(row["media_id"]) for row in table.to_arrow().to_pylist()}

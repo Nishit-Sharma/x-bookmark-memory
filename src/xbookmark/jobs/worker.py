@@ -28,8 +28,8 @@ class JobWorker:
         self.handlers = handlers
         self.max_retries = max_retries
 
-    def run(self, *, limit: int) -> WorkerSummary:
-        jobs = self.queue.claim(limit=limit)
+    def run(self, *, limit: int, kinds: set[str] | None = None) -> WorkerSummary:
+        jobs = self.queue.claim(limit=limit, kinds=kinds)
         completed = 0
         failed = 0
         for job in jobs:
