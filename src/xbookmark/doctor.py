@@ -3,7 +3,6 @@ from __future__ import annotations
 import importlib.util
 import shutil
 import sqlite3
-import tempfile
 from collections.abc import Callable
 
 from xbookmark.config import Settings
@@ -27,18 +26,26 @@ class Doctor:
         self.module_available = module_available
 
     def _path_check(self) -> CheckResult:
-        try:
-            self.settings.data_dir.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=self.settings.data_dir, delete=True):
-                pass
-            return CheckResult(name="data_path", status="ok", message=str(self.settings.data_dir))
-        except OSError as exc:
-            return CheckResult(name="data_path", status="error", message=str(exc))
+        exists = self.settings.data_dir.is_dir()
+        return CheckResult(
+            name="data_path",
+            status="ok" if exists else "warning",
+            message="directory exists" if exists else "not initialized; no directory created",
+        )
 
     def _sqlite_check(self) -> CheckResult:
         path = self.settings.data_dir / "archive.sqlite3"
+        if not path.exists():
+            return CheckResult(
+                name="sqlite", status="warning", message="not initialized; no database created"
+            )
+        wal = path.with_name(path.name + "-wal")
+        if wal.exists() and wal.stat().st_size:
+            return CheckResult(
+                name="sqlite", status="warning", message="active WAL; quiescent snapshot required"
+            )
         try:
-            connection = sqlite3.connect(path)
+            connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
             try:
                 result = connection.execute("PRAGMA integrity_check").fetchone()
             finally:
@@ -63,12 +70,18 @@ class Doctor:
             )
         if self.settings.source_adapter == "official_api":
             if self.settings.x_api_user_id and self.settings.x_api_access_token:
-                return CheckResult(name="official_api", status="ok", message="OAuth settings present")
+                return CheckResult(
+                    name="official_api", status="ok", message="OAuth settings present"
+                )
             return CheckResult(
-                name="official_api", status="warning", message="OAuth user ID or access token missing"
+                name="official_api",
+                status="warning",
+                message="OAuth user ID or access token missing",
             )
         return CheckResult(
-            name="source", status="warning", message=f"unknown source: {self.settings.source_adapter}"
+            name="source",
+            status="warning",
+            message=f"unknown source: {self.settings.source_adapter}",
         )
 
     def run(self) -> list[CheckResult]:
@@ -76,14 +89,19 @@ class Doctor:
         for module, name, extra in (
             ("lancedb", "lancedb", "search"),
             ("fastembed", "fastembed", "search"),
-            ("mcp", "mcp", "mcp"),
+            ("PIL", "pillow", "search"),
+            ("transformers", "transformers", "search"),
+            ("torch", "torch", "search"),
+            ("faster_whisper", "faster_whisper", "transcribe"),
         ):
             available = self.module_available(module)
             results.append(
                 CheckResult(
                     name=name,
                     status="ok" if available else "warning",
-                    message="available" if available else f"optional dependency missing; install [{extra}]",
+                    message="available"
+                    if available
+                    else f"optional dependency missing; install [{extra}]",
                 )
             )
         for binary, feature in (("tesseract", "ocr"), ("ffmpeg", "transcription")):
@@ -99,8 +117,10 @@ class Doctor:
         results.append(
             CheckResult(
                 name="search_index",
-                status="ok" if index.exists() else "warning",
-                message=str(index) if index.exists() else "index not built; run xbookmark reindex",
+                status="warning",
+                message="index directory exists; model and coverage not verified"
+                if index.exists()
+                else "index not built; explicit reindex required",
             )
         )
         return results

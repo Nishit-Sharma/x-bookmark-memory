@@ -13,7 +13,9 @@ def test_enrich_can_queue_without_processing(tmp_path: Path, fixture_dir: Path) 
         db.upsert_source_bookmark(bookmark)
     db.close()
 
-    result = CliRunner().invoke(app, ["enrich", "--budget", "0", "--data-dir", str(tmp_path)])
+    result = CliRunner().invoke(
+        app, ["enrich", "--tweet-id", "1001", "--budget", "0", "--data-dir", str(tmp_path)]
+    )
 
     assert result.exit_code == 0
     assert "queued=" in result.output

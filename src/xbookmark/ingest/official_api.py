@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from typing import Any
 
 import httpx
 
+from xbookmark.enrich.links import retry_delay
 from xbookmark.models import SourceAuthor, SourceBookmark, SourceCursor, SourceLink, SourceMedia
 
 
@@ -62,6 +64,8 @@ class OfficialXAPISource:
         access_token: str,
         client: httpx.Client | None = None,
         base_url: str = "https://api.x.com",
+        max_pages: int = 5,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         if not user_id:
             raise ValueError("X API user ID is required")
@@ -71,9 +75,23 @@ class OfficialXAPISource:
         self.access_token = access_token
         self.client = client or httpx.Client(base_url=base_url, timeout=30.0)
         self._checkpoint: SourceCursor | None = None
+        if not 1 <= max_pages <= 100:
+            raise ValueError("max_pages must be between 1 and 100")
+        self.max_pages = max_pages
+        self.sleep = sleep
+        self.receipt: dict[str, Any] = {
+            "mode": "bounded_live",
+            "previous_boundary_reached": "unknown",
+            "remote_coverage": "unknown",
+            "stop_reason": "not_started",
+            "page_limit": max_pages,
+        }
 
     def iter_bookmarks(self, cursor: SourceCursor | None) -> Iterator[SourceBookmark]:
         token = cursor.value if cursor is not None else None
+        deadline = time.monotonic() + 60
+        seen_tokens: set[str] = set()
+        pages = 0
         while True:
             params: dict[str, str | int] = {
                 "max_results": 100,
@@ -84,12 +102,36 @@ class OfficialXAPISource:
             }
             if token:
                 params["pagination_token"] = token
-            response = self.client.get(
-                f"/2/users/{self.user_id}/bookmarks",
-                headers={"Authorization": f"Bearer {self.access_token}"},
-                params=params,
-            )
-            response.raise_for_status()
+            for attempt in range(3):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("official API foreground time budget exceeded")
+                try:
+                    response = self.client.get(
+                        f"/2/users/{self.user_id}/bookmarks",
+                        headers={"Authorization": f"Bearer {self.access_token}"},
+                        params=params,
+                    )
+                    if response.status_code not in {429, 500, 502, 503, 504} or attempt == 2:
+                        if response.is_error:
+                            raise RuntimeError(
+                                f"official API HTTP {response.status_code}; no checkpoint committed"
+                            )
+                        break
+                    delay = retry_delay(response.headers.get("retry-after"))
+                    if delay is not None and delay > 5:
+                        raise RuntimeError(
+                            "official API retry-after exceeds foreground wait budget; retry later"
+                        )
+                    if delay is None:
+                        delay = float(2**attempt)
+                    self.sleep(delay)
+                except httpx.TransportError:
+                    if attempt == 2:
+                        raise RuntimeError(
+                            "official API transport failure; no checkpoint committed"
+                        ) from None
+                    self.sleep(float(2**attempt))
+            pages += 1
             payload = response.json()
             includes = payload.get("includes") if isinstance(payload, dict) else {}
             includes = includes if isinstance(includes, dict) else {}
@@ -151,7 +193,15 @@ class OfficialXAPISource:
 
                 links: list[SourceLink] = []
                 entities = tweet.get("entities")
-                raw_urls = entities.get("urls", []) if isinstance(entities, dict) else []
+                raw_urls = (
+                    list(entities.get("urls", []))
+                    if isinstance(entities, dict) and isinstance(entities.get("urls", []), list)
+                    else []
+                )
+                note = tweet.get("note_tweet")
+                note_entities = note.get("entities") if isinstance(note, dict) else None
+                if isinstance(note_entities, dict) and isinstance(note_entities.get("urls"), list):
+                    raw_urls.extend(note_entities["urls"])
                 seen: set[str] = set()
                 for item in raw_urls if isinstance(raw_urls, list) else []:
                     if not isinstance(item, dict):
@@ -177,7 +227,9 @@ class OfficialXAPISource:
                 yield SourceBookmark(
                     tweet_id=tweet_id,
                     canonical_url=f"https://x.com/{username}/status/{tweet_id}",
-                    text=str(tweet.get("text") or ""),
+                    text=str(
+                        (tweet.get("note_tweet") or {}).get("text") or tweet.get("text") or ""
+                    ),
                     created_at=_datetime(tweet.get("created_at")),
                     language=str(tweet["lang"]) if tweet.get("lang") else None,
                     conversation_id=str(tweet["conversation_id"])
@@ -194,7 +246,19 @@ class OfficialXAPISource:
             meta = payload.get("meta") if isinstance(payload, dict) else {}
             next_token = meta.get("next_token") if isinstance(meta, dict) else None
             self._checkpoint = SourceCursor(value=str(next_token)) if next_token else None
+            self.receipt.update(
+                {
+                    "pages_reported": pages,
+                    "stop_reason": "end" if not next_token else "limit",
+                    "traversal": "reported_end" if not next_token else "partial",
+                }
+            )
             if not next_token:
+                break
+            if str(next_token) in seen_tokens or str(next_token) == token:
+                raise ValueError("official API repeated pagination cursor; no checkpoint committed")
+            seen_tokens.add(str(next_token))
+            if pages >= self.max_pages:
                 break
             token = str(next_token)
 

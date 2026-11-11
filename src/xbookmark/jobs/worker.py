@@ -28,8 +28,10 @@ class JobWorker:
         self.handlers = handlers
         self.max_retries = max_retries
 
-    def run(self, *, limit: int) -> WorkerSummary:
-        jobs = self.queue.claim(limit=limit)
+    def run(
+        self, *, limit: int, kinds: set[str] | None = None, tweet_ids: list[str] | None = None
+    ) -> WorkerSummary:
+        jobs = self.queue.claim(limit=limit, kinds=kinds, tweet_ids=tweet_ids)
         completed = 0
         failed = 0
         for job in jobs:
@@ -37,7 +39,13 @@ class JobWorker:
                 handler = self.handlers[job.kind]
                 handler(job.payload)
             except Exception as exc:
-                self.queue.fail(job.id, exc, max_retries=self.max_retries)
+                self.queue.fail(
+                    job.id,
+                    exc,
+                    max_retries=1
+                    if isinstance(exc, (ValueError, KeyError, FileNotFoundError))
+                    else self.max_retries,
+                )
                 failed += 1
             else:
                 self.queue.complete(job.id)

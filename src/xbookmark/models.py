@@ -27,6 +27,7 @@ class SourceMedia(FrozenModel):
     width: int | None = None
     height: int | None = None
     duration_seconds: float | None = None
+    alt_text: str | None = None
     local_source_path: str | None = None
 
 
@@ -52,6 +53,7 @@ class SourceBookmark(FrozenModel):
     raw_payload: dict[str, Any]
     source_adapter: str = "unknown"
     source_revision: str | None = None
+    upstream_status: Literal["unknown", "available", "deleted", "unbookmarked"] = "unknown"
 
 
 class SourceCursor(FrozenModel):
@@ -77,9 +79,20 @@ class SearchResult(FrozenModel):
     author_username: str
     author_display_name: str
     saved_at: datetime | None = None
+    matched_document_id: str | None = None
+    evidence_status: str = "available"
+    source_read_status: str = "not_opened"
+    content_hash: str | None = None
+    observed_at: str | None = None
+    source_url: str | None = None
     matched_document_kind: str = "tweet"
+    matched_modalities: tuple[Literal["text", "visual"], ...] = ("text",)
+    matched_media_id: str | None = None
     snippet: str
+    text_has_more: bool = False
     fused_score: float | None = None
+    text_rank: int | None = None
+    visual_rank: int | None = None
     keyword_rank: int | None = None
     dense_rank: int | None = None
     media_count: int = 0
@@ -102,10 +115,15 @@ class DocumentRecord(FrozenModel):
 
 
 class IndexHit(FrozenModel):
+    content_hash: str | None = None
     document_id: str
     parent_tweet_id: str | None = None
     kind: str = "tweet"
     text: str = ""
+    matched_modalities: tuple[Literal["text", "visual"], ...] = ("text",)
+    matched_media_id: str | None = None
+    text_rank: int | None = None
+    visual_rank: int | None = None
     keyword_rank: int | None = None
     dense_rank: int | None = None
     fused_score: float = 0.0

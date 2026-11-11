@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+from hashlib import sha256
 from pathlib import Path
+from typing import Any
 
 from xbookmark.db import ArchiveDB
+from xbookmark.export.jsonl import portable_bookmark
 
 
-def _render(detail: dict) -> str:
+def _render(detail: dict[str, Any]) -> str:
+    detail = portable_bookmark(detail)
     author = detail.get("author") or {}
     lines = [
         f"# @{author.get('username', 'unknown')} on X",
@@ -42,5 +46,6 @@ def export_markdown(db: ArchiveDB, directory: Path) -> Path:
         detail = db.get_bookmark(tweet_id)
         if detail is None:
             continue
-        (directory / f"{tweet_id}.md").write_text(_render(detail), encoding="utf-8")
+        filename = tweet_id if tweet_id.isdecimal() else sha256(tweet_id.encode()).hexdigest()
+        (directory / f"{filename}.md").write_text(_render(detail), encoding="utf-8")
     return directory
