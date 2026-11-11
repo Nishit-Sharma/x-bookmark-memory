@@ -3,7 +3,15 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
+
+
+def test_core_install_includes_socks_proxy_support() -> None:
+    project = Path(__file__).parents[1] / "pyproject.toml"
+    dependencies = tomllib.loads(project.read_text(encoding="utf-8"))["project"]["dependencies"]
+
+    assert any(dependency.startswith("httpx[socks]") for dependency in dependencies)
 
 
 def _write_executable(path: Path, content: str) -> None:
