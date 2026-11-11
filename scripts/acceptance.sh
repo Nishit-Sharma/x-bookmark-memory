@@ -44,7 +44,7 @@ XBOOKMARK_TWEETXVAULT_EXPORT_PATH="$ROOT/tests/fixtures/tweetxvault-current.json
 assert_xbookmark_output '"tweet_id": "1001"' search 'memory from:alice' --data-dir "$DATA"
 assert_xbookmark_output '"matched_document_kind": "x_article"' \
   search 'checkpoint compaction' --data-dir "$DATA"
-assert_xbookmark_output 'Checkpoint compaction preserves episodic recall' show 900 --data-dir "$DATA"
+assert_xbookmark_output 'Checkpoint compaction preserves episodic recall' show 900 --no-thread --data-dir "$DATA"
 
 # Queue the documented enrichment work without making acceptance depend on the public internet.
 assert_xbookmark_output '^queued=' enrich --budget 0 --data-dir "$DATA"

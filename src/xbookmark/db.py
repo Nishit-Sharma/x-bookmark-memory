@@ -26,11 +26,25 @@ def _utcnow() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _url_host(url: str | None) -> str | None:
+    try:
+        return urlparse(url).hostname if url else None
+    except ValueError:
+        return None
+
+
+def _url_has_domain(url: str | None, domain: str) -> bool:
+    host = _url_host(url)
+    domain = domain.lower()
+    return host is not None and (host == domain or host.endswith(f".{domain}"))
+
+
 class ArchiveDB:
     def __init__(self, path: Path, connection: sqlite3.Connection) -> None:
         self.path = path
         self.connection = connection
         self.connection.row_factory = sqlite3.Row
+        self.connection.create_function("url_has_domain", 2, _url_has_domain, deterministic=True)
 
     @classmethod
     def open(cls, path: Path) -> ArchiveDB:
@@ -563,6 +577,38 @@ class ArchiveDB:
             "source_adapter": row["source_adapter"],
         }
 
+    def get_bookmark_evidence(self, tweet_id: str) -> dict[str, Any] | None:
+        detail = self.get_bookmark(tweet_id)
+        if detail is None:
+            return None
+        detail.pop("raw_payload")
+        row = self.connection.execute(
+            "SELECT source_revision FROM bookmarks WHERE tweet_id = ?", (tweet_id,)
+        ).fetchone()
+        detail["source_revision"] = row["source_revision"]
+        for link in detail["links"]:
+            link["has_extracted_text"] = bool(
+                link.pop("extracted_text", None) or link.get("extracted_markdown")
+            )
+            link.pop("extracted_markdown", None)
+        for media in detail["media"]:
+            for field in ("ocr_text", "vision_description", "transcript"):
+                media[f"has_{field}"] = bool(media.pop(field, None))
+        detail["documents"] = [
+            {
+                "document_id": item["document_id"],
+                "kind": item["kind"],
+                "content_hash": item["content_hash"],
+                "provenance": json.loads(item["provenance_json"]),
+            }
+            for item in self.connection.execute(
+                "SELECT document_id, kind, content_hash, provenance_json FROM documents "
+                "WHERE parent_tweet_id = ? ORDER BY document_id",
+                (tweet_id,),
+            )
+        ]
+        return detail
+
     def search(self, query: SearchQuery, limit: int = 20) -> list[SearchResult]:
         if query.text.strip():
             return self._search_documents(query, limit=limit)
@@ -584,9 +630,10 @@ class ArchiveDB:
         if query.domain:
             clauses.append(
                 "EXISTS (SELECT 1 FROM links l "
-                "WHERE l.tweet_id=b.tweet_id AND LOWER(l.original_url) LIKE ?)"
+                "WHERE l.tweet_id=b.tweet_id AND "
+                "(url_has_domain(l.original_url, ?) OR url_has_domain(l.resolved_url, ?)))"
             )
-            params.append(f"%://{query.domain.lower()}%")
+            params.extend([query.domain, query.domain])
         if query.after:
             clauses.append("DATE(COALESCE(b.first_bookmarked_at, b.created_at)) > DATE(?)")
             params.append(query.after.isoformat())
@@ -616,13 +663,15 @@ class ArchiveDB:
         output: list[SearchResult] = []
         for row in rows:
             link_rows = self.connection.execute(
-                "SELECT original_url FROM links WHERE tweet_id = ?", (row["tweet_id"],)
+                "SELECT original_url, resolved_url FROM links WHERE tweet_id = ?",
+                (row["tweet_id"],),
             ).fetchall()
             domains = tuple(
                 dict.fromkeys(
                     host
                     for item in link_rows
-                    if (host := urlparse(str(item["original_url"])).hostname) is not None
+                    for url in (item["original_url"], item["resolved_url"])
+                    if (host := _url_host(url)) is not None
                 )
             )
             saved = (
@@ -665,9 +714,9 @@ class ArchiveDB:
         if query.domain:
             metadata_clauses.append(
                 "EXISTS (SELECT 1 FROM links l WHERE l.tweet_id=b.tweet_id "
-                "AND LOWER(l.original_url) LIKE ?)"
+                "AND (url_has_domain(l.original_url, ?) OR url_has_domain(l.resolved_url, ?)))"
             )
-            params.append(f"%://{query.domain.lower()}%")
+            params.extend([query.domain, query.domain])
         if query.kind:
             metadata_clauses.append("f.kind = ?")
             params.append(query.kind)
@@ -766,13 +815,14 @@ class ArchiveDB:
         if row is None:
             return None
         link_rows = self.connection.execute(
-            "SELECT original_url FROM links WHERE tweet_id = ?", (tweet_id,)
+            "SELECT original_url, resolved_url FROM links WHERE tweet_id = ?", (tweet_id,)
         ).fetchall()
         domains = tuple(
             dict.fromkeys(
                 host
                 for item in link_rows
-                if (host := urlparse(str(item["original_url"])).hostname) is not None
+                for url in (item["original_url"], item["resolved_url"])
+                if (host := _url_host(url)) is not None
             )
         )
         saved = (
