@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -108,7 +108,9 @@ class Siglip2VisualProvider:
         except ImportError as exc:
             raise OptionalFeatureUnavailable("visual embeddings", extra="search") from exc
         try:
-            processor = AutoProcessor.from_pretrained(self.MODEL_ID)
+            # Transformers leaves this factory untyped; constrain the call at the boundary.
+            load_processor = cast(Callable[[str], Any], AutoProcessor.from_pretrained)
+            processor = load_processor(self.MODEL_ID)
             model = AutoModel.from_pretrained(self.MODEL_ID)
             mps = getattr(torch.backends, "mps", None)
             device = "mps" if mps is not None and mps.is_available() else "cpu"

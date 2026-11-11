@@ -212,6 +212,24 @@ def test_siglip2_provider_falls_back_to_cpu_after_mps_inference_failure(monkeypa
     assert devices == ["mps", "cpu"]
 
 
+def test_siglip2_provider_loads_processor_once_with_selected_model(monkeypatch) -> None:
+    install_siglip_fakes(monkeypatch)
+    processor_class = sys.modules["transformers"].AutoProcessor
+    original_factory = processor_class.from_pretrained
+    loaded_models: list[str] = []
+
+    def load_processor(model_id: str):
+        loaded_models.append(model_id)
+        return original_factory(model_id)
+
+    monkeypatch.setattr(processor_class, "from_pretrained", staticmethod(load_processor))
+    provider = Siglip2VisualProvider()
+
+    assert len(provider.query_embed("first layout")) == 768
+    assert len(provider.query_embed("second layout")) == 768
+    assert loaded_models == [Siglip2VisualProvider.MODEL_ID]
+
+
 def test_siglip2_provider_reports_unavailable_model_weights(monkeypatch) -> None:
     install_siglip_fakes(monkeypatch, fail_load=True)
 
