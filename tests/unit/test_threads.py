@@ -35,6 +35,6 @@ def test_thread_document_is_chronological_and_separate(tmp_path: Path) -> None:
     document_id = build_thread_document(db, "2")
     docs = {doc.document_id: doc for doc in db.iter_documents()}
 
-    assert document_id == "thread:thread-1"
+    assert document_id == "thread:thread-1:2"
     assert docs[document_id].text.index("first") < docs[document_id].text.index("second")
     assert "tweet:1" in docs and "tweet:2" in docs

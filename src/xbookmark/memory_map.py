@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import tempfile
 from collections import Counter
 from dataclasses import dataclass
@@ -105,16 +106,41 @@ def _tweet_vectors(index_dir: Path) -> tuple[list[str], Any, int]:
     except Exception as exc:
         raise RuntimeError("semantic index is not built; run xbookmark reindex") from exc
     rows = table.to_arrow().to_pylist()
+    path = index_dir.parent / "archive.sqlite3"
+    if not path.exists():
+        raise RuntimeError("memory map requires canonical archive for evidence validation")
+    connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        current = dict(
+            connection.execute(
+                "SELECT document_id,content_hash FROM documents WHERE active=1 AND kind='tweet'"
+            )
+        )
+    finally:
+        connection.close()
+    rows = [
+        row
+        for row in rows
+        if current.get(str(row.get("document_id", "")).split("#chunk:", 1)[0])
+        == row.get("content_hash")
+    ]
     tweets = [
         row
         for row in rows
         if str(row.get("kind") or "tweet") == "tweet"
-        and str(row.get("document_id") or "") == f"tweet:{row.get('parent_tweet_id')}"
+        and str(row.get("document_id") or "").split("#chunk:", 1)[0]
+        == f"tweet:{row.get('parent_tweet_id')}"
     ]
-    if len(tweets) < 3:
+    groups: dict[str, list[Any]] = {}
+    models = {str(row.get("model_id")) for row in tweets}
+    if len(models) > 1:
+        raise RuntimeError("memory map text index has mixed models; explicit full rebuild required")
+    for row in tweets:
+        groups.setdefault(str(row["parent_tweet_id"]), []).append(row["vector"])
+    if len(groups) < 3:
         raise RuntimeError("bookmark memory map needs at least three indexed bookmarks")
-    ids = [str(row["parent_tweet_id"]) for row in tweets]
-    vectors = np.asarray([row["vector"] for row in tweets], dtype=np.float32)
+    ids = list(groups)
+    vectors = np.asarray([np.mean(groups[key], axis=0) for key in ids], dtype=np.float32)
     if vectors.ndim != 2 or vectors.shape[1] < 3:
         raise RuntimeError("semantic index vectors must have at least three dimensions")
     return ids, vectors, int(vectors.shape[1])
@@ -134,12 +160,27 @@ def _fused_vectors(
 ) -> tuple[Any, dict[str, str], int]:
     provider = Siglip2VisualProvider()
     rows = LanceVisualIndex(index_dir, provider).image_vectors()
+    connection = sqlite3.connect(
+        (index_dir.parent / "archive.sqlite3").resolve().as_uri() + "?mode=ro", uri=True
+    )
+    try:
+        current_media = {
+            str(row[0]): (str(row[1]), str(row[2]))
+            for row in connection.execute(
+                "SELECT media_id,tweet_id,file_sha256 FROM media WHERE active=1 AND "
+                "file_sha256 IS NOT NULL"
+            )
+        }
+    finally:
+        connection.close()
     by_tweet: dict[str, list[dict[str, Any]]] = {}
     wanted = set(tweet_ids)
     for row in rows:
         tweet_id = str(row.get("parent_tweet_id") or "")
         if (
             tweet_id in wanted
+            and current_media.get(str(row.get("media_id")))
+            == (tweet_id, str(row.get("source_hash")))
             and str(row.get("text_model_id")) == provider.text_model_id
             and str(row.get("image_model_id")) == provider.image_model_id
             and int(row.get("dimension", 0)) == provider.dimension

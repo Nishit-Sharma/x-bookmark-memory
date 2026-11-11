@@ -22,3 +22,15 @@ This division matters when X changes. Replacing an ingestion adapter does not ch
 Local OCR and transcription do not send bookmark content to an external service. External image description is disabled by default and requires `allow_external_vision = true` plus an API key supplied through the environment. The archive records the provider, model, and input content hash for external descriptions.
 
 Linked-page and media fetchers reject non-public targets and enforce size limits. The agent workflow starts no server or scheduler. Backups redact config keys that look like credentials unless `--include-secrets` is explicitly supplied.
+
+## Candidate evidence and derivation contract
+
+Schema 2 adds active/unobserved child state, document revision metadata and sync
+receipts. It never purges source history. Queued media carries expected source
+identity; downloaded/processed results compare canonical input identity before
+attachment. Derived threads read known members under a writer transaction.
+Search and map validate canonical hashes before accepting disposable index rows.
+Long text is chunked for indexing and reassembled at the parent boundary.
+Bounded jobs, bounded vector work and bounded output are separate limits.
+Extraction, local index coverage, remote traversal and agent inspection are
+separate facts; see `evidence-contract.md`.

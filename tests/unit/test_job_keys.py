@@ -30,7 +30,8 @@ def test_failed_and_stale_running_jobs_can_be_recovered(tmp_path: Path) -> None:
     failed = queue.claim(limit=1)[0]
     queue.fail(failed.id, ValueError("bad"), max_retries=1)
 
-    assert queue.enqueue("retry:1", "ocr", {"media_id": "m1"}) is True
+    assert queue.enqueue("retry:1", "ocr", {"media_id": "m1"}) is False
+    assert queue.enqueue("retry:1", "ocr", {"media_id": "m1"}, retry_failed=True) is True
     running = queue.claim(limit=1)[0]
     stale = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
     db.connection.execute("UPDATE jobs SET updated_at=? WHERE id=?", (stale, running.id))

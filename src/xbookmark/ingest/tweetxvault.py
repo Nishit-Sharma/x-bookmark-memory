@@ -2,26 +2,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import tempfile
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from platformdirs import user_data_dir
 
 from xbookmark.models import SourceAuthor, SourceBookmark, SourceCursor, SourceLink, SourceMedia
-
-_VOLATILE_EXPORT_KEYS = {
-    "bookmark_count",
-    "favorite_count",
-    "followers_count",
-    "last_seen_at",
-    "normal_followers_count",
-    "synced_at",
-    "views",
-}
 
 
 def _string(value: Any) -> str | None:
@@ -63,21 +54,6 @@ def _media_alt_text(record: dict[str, Any], media: dict[str, Any]) -> str | None
     return None
 
 
-def _stable_raw_payload(record: dict[str, Any]) -> dict[str, Any]:
-    def stable(value: Any) -> Any:
-        if isinstance(value, dict):
-            return {
-                key: stable(item) for key, item in value.items() if key not in _VOLATILE_EXPORT_KEYS
-            }
-        if isinstance(value, list):
-            return [stable(item) for item in value]
-        return value
-
-    output = stable(record)
-    assert isinstance(output, dict)
-    return output
-
-
 def _load_records(path: Path) -> tuple[list[dict[str, Any]], str]:
     payload_bytes = path.read_bytes()
     text = payload_bytes.decode("utf-8")
@@ -93,9 +69,39 @@ def _load_records(path: Path) -> tuple[list[dict[str, Any]], str]:
         rows = payload
     if not isinstance(rows, list):
         raise ValueError("tweetxvault export must contain a JSON array or JSONL records")
-    clean_rows = [_stable_raw_payload(row) for row in rows if isinstance(row, dict)]
+    if any(not isinstance(row, dict) for row in rows):
+        raise ValueError("tweetxvault export contains a non-object row")
+    clean_rows = rows
     stable = json.dumps(clean_rows, sort_keys=True, separators=(",", ":")).encode()
     return clean_rows, hashlib.sha256(stable).hexdigest()
+
+
+def _relationship_id(value: Any) -> str | None:
+    """Retained IDs accept nonblank strings or positive integers, never bools."""
+    if isinstance(value, str):
+        return value.strip() or None
+    if type(value) is int and value > 0:
+        return str(value)
+    return None
+
+
+def _focal_legacy(record: dict[str, Any], tweet_id: str) -> dict[str, Any]:
+    """Use only the retained focal result, never a recursively found quote/reply."""
+    payload = record.get("raw_json")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return {}
+    if not isinstance(payload, dict):
+        return {}
+    legacy = payload.get("legacy")
+    if not isinstance(legacy, dict):
+        return {}
+    for focal, keys in ((payload, ("rest_id", "id_str")), (legacy, ("id_str",))):
+        if any(key in focal and _relationship_id(focal[key]) != tweet_id for key in keys):
+            return {}
+    return legacy
 
 
 def normalize_tweetxvault_record(
@@ -104,6 +110,7 @@ def normalize_tweetxvault_record(
     tweet_id = _string(record.get("tweet_id") or record.get("id") or record.get("id_str"))
     if not tweet_id:
         raise ValueError("tweetxvault record is missing tweet_id")
+    legacy = _focal_legacy(record, tweet_id)
     author_value = record.get("author")
     author_raw: dict[str, Any] = author_value if isinstance(author_value, dict) else {}
     username = _string(record.get("author_username") or author_raw.get("username")) or "unknown"
@@ -218,19 +225,22 @@ def normalize_tweetxvault_record(
     collection_raw: dict[str, Any] = collection_value if isinstance(collection_value, dict) else {}
     collection = _string(record.get("collection_type") or collection_raw.get("type"))
     collections = (collection,) if collection else ("bookmarks",)
-    raw_payload = _stable_raw_payload(record)
+    raw_payload = dict(record)
     return SourceBookmark(
         tweet_id=tweet_id,
         canonical_url=canonical_url,
-        text=_string(record.get("text") or record.get("note_tweet_text")) or "",
+        text=_string(record.get("note_tweet_text") or record.get("text")) or "",
         created_at=_datetime(record.get("created_at")),
         bookmarked_at=_datetime(
             record.get("added_at") or record.get("bookmarked_at") or collection_raw.get("added_at")
         ),
         language=_string(record.get("lang")),
-        conversation_id=_string(record.get("conversation_id")),
-        in_reply_to_tweet_id=_string(record.get("in_reply_to_tweet_id")),
-        quoted_tweet_id=_string(record.get("quoted_tweet_id")),
+        conversation_id=_string(record.get("conversation_id") or None)
+        or _relationship_id(legacy.get("conversation_id_str")),
+        in_reply_to_tweet_id=_string(record.get("in_reply_to_tweet_id") or None)
+        or _relationship_id(legacy.get("in_reply_to_status_id_str")),
+        quoted_tweet_id=_string(record.get("quoted_tweet_id") or None)
+        or _relationship_id(legacy.get("quoted_status_id_str")),
         author=author,
         collections=collections,
         media=tuple(media_rows),
@@ -249,43 +259,85 @@ class TweetxvaultSource:
         *,
         export_path: Path | None = None,
         executable: str | None = None,
+        source_runtime: Path | None = None,
         media_base_dir: Path | None = None,
         browser: str | None = None,
         profile_path: Path | None = None,
-        timeout_seconds: float = 300.0,
+        timeout_seconds: float = 60.0,
+        page_limit: int = 5,
     ) -> None:
-        if export_path is None and not executable:
+        if export_path is None and not executable and source_runtime is None:
             raise ValueError("tweetxvault source requires export_path or executable")
         self.export_path = export_path
         self.executable = executable
+        self.source_runtime = source_runtime.expanduser().absolute() if source_runtime else None
         self.media_base_dir = media_base_dir or Path(user_data_dir("tweetxvault"))
         self.browser = browser
         self.profile_path = profile_path
         self.timeout_seconds = timeout_seconds
+        self.article_refresh_outcomes: dict[str, dict[str, Any]] = {}
         self._checkpoint: SourceCursor | None = None
+        if not 1 <= page_limit <= 100:
+            raise ValueError("page_limit must be between 1 and 100")
+        self.page_limit = page_limit
+        self.receipt: dict[str, Any] = {
+            "mode": "export_file" if export_path else "bounded_live",
+            "remote_coverage": "unknown",
+            "previous_boundary_reached": "unknown",
+            "page_limit": page_limit,
+            "stop_reason": "not_started",
+            "upstream_embedding": "not_invoked" if export_path else "not_established",
+        }
 
-    def _run(self, *args: str) -> None:
+    def _run(self, *args: str) -> str:
         command = [str(self.executable), *args]
+        if self.source_runtime is not None:
+            package = Path(__file__).parents[1]
+            command = [
+                str(self.source_runtime / "bin/python"),
+                "-I",
+                "-S",
+                "-B",
+                str(package / "source_runtime.py"),
+                str(self.source_runtime),
+                str(package / "source-base-lock.txt"),
+            ]
+            if self.browser == "helium" or Path(self.executable or "").name == "tweetxvault-helium":
+                command.append("--helium")
+            command.extend(args)
         try:
-            subprocess.run(
+            result = subprocess.run(
                 command,
                 check=True,
                 capture_output=True,
                 text=True,
                 timeout=self.timeout_seconds,
             )
+            return str(getattr(result, "stdout", "")) + "\n" + str(getattr(result, "stderr", ""))
         except subprocess.TimeoutExpired as exc:
-            action = " ".join(args)
+            action = " ".join(args[:2])
             raise RuntimeError(f"tweetxvault {action} timed out") from exc
         except subprocess.CalledProcessError as exc:
-            action = " ".join(args)
+            if self.source_runtime is not None:
+                raise RuntimeError(
+                    "isolated source runtime operation failed; upstream outcome unknown"
+                ) from exc
+            action = " ".join(args[:2])
             raise RuntimeError(
-                f"tweetxvault {action} failed; run '{self.executable} auth check' and retry"
+                f"tweetxvault {action} failed (exit {exc.returncode}); "
+                "authentication not established; no automatic account recovery"
             ) from exc
 
     def _export(self) -> tuple[Path, bool]:
         if self.export_path is not None:
             return self.export_path.expanduser(), False
+        help_text = self._run("sync", "bookmarks", "--help")
+        if "--backfill" not in help_text or "--limit" not in help_text:
+            raise RuntimeError(
+                "tweetxvault lacks required bounded-sync capabilities; no sync attempted"
+            )
+        if self.source_runtime is None and "--skip-embed" not in help_text:
+            raise RuntimeError("tweetxvault cannot disable automatic embedding; no sync attempted")
         sync_args = [
             "sync",
             "bookmarks",
@@ -294,33 +346,123 @@ class TweetxvaultSource:
             "--skip-media",
             "--skip-unfurl",
             "--skip-threads",
+            "--backfill",
+            "--limit",
+            str(self.page_limit),
         ]
+        if self.source_runtime is None:
+            sync_args.insert(3, "--skip-embed")
         if self.browser:
             sync_args.extend(("--browser", self.browser))
         if self.profile_path is not None:
             sync_args.extend(("--profile-path", str(self.profile_path.expanduser())))
-        self._run(*sync_args)
-        fd, temp_name = tempfile.mkstemp(prefix="xbookmark-tweetxvault-", suffix=".json")
-        Path(temp_name).unlink(missing_ok=True)
-        import os
-
-        os.close(fd)
-        out = Path(temp_name)
-        self._run(
-            "export",
-            "json",
-            "--collection",
-            "bookmarks",
-            "--out",
-            str(out),
+        self.receipt["upstream_embedding"] = (
+            "unavailable_in_isolated_runtime" if self.source_runtime else "disabled_by_public_flag"
         )
+        if self.source_runtime:
+            self.receipt["source_runtime_manifest_sha256"] = hashlib.sha256(
+                (self.source_runtime / "source-runtime.json").read_bytes()
+            ).hexdigest()
+            self.receipt["source_runtime_lock_sha256"] = hashlib.sha256(
+                (Path(__file__).parents[1] / "source-base-lock.txt").read_bytes()
+            ).hexdigest()
+        output = self._run(*sync_args)
+        stops = re.findall(
+            r"stop=(continue|limit|empty|duplicate|head-complete|backfill-complete)\b", output
+        )
+        pages = re.findall(r"page (\d+),", output)
+        self.receipt.update(
+            {
+                "stop_reason": stops[-1] if stops else "unknown",
+                "pages_reported": len(pages),
+                "traversal": "reported_end"
+                if stops and stops[-1] in {"head-complete", "backfill-complete"}
+                else "partial_or_unknown",
+            }
+        )
+        return self._export_current()
+
+    def _export_current(self) -> tuple[Path, bool]:
+        temp_dir = Path(tempfile.mkdtemp(prefix="xbookmark-tweetxvault-"))
+        out = temp_dir / "xbookmark-tweetxvault-export.json"
+        try:
+            self._run("export", "json", "--collection", "bookmarks", "--out", str(out))
+        except BaseException:
+            out.unlink(missing_ok=True)
+            temp_dir.rmdir()
+            raise
         return out, True
+
+    def hydrate_articles(self, tweet_ids: list[str], *, budget: int = 10) -> list[SourceBookmark]:
+        if (
+            not tweet_ids
+            or len(tweet_ids) > budget
+            or budget > 10
+            or not all(item.isdecimal() for item in tweet_ids)
+        ):
+            raise ValueError("select 1 to 10 numeric post IDs within the explicit article budget")
+        if self.export_path is not None or (not self.executable and self.source_runtime is None):
+            raise ValueError(
+                "article hydration requires the configured executable; export files are offline"
+            )
+        help_text = self._run("articles", "refresh", "--help")
+        if "--limit" not in help_text:
+            raise RuntimeError("tweetxvault lacks selected article refresh capability")
+        args = ["articles", "refresh", *tweet_ids, "--limit", str(len(tweet_ids))]
+        if self.browser:
+            args.extend(("--browser", self.browser))
+        if self.profile_path is not None:
+            args.extend(("--profile-path", str(self.profile_path.expanduser())))
+        self.article_refresh_outcomes = {
+            item: {
+                "status": "unknown",
+                "attempted_at": datetime.now(UTC).isoformat(),
+                "body_observation": "cached_export",
+            }
+            for item in tweet_ids
+        }
+        output = self._run(*args)
+        summaries = re.findall(r"articles: (\d+) processed, (\d+) refreshed, (\d+) failed", output)
+        failed_ids = set(re.findall(r"article (\d+): failed \(", output)) & set(tweet_ids)
+        if len(summaries) == 1:
+            processed, refreshed, failed = map(int, summaries[0])
+            if processed == len(tweet_ids) and refreshed + failed == processed:
+                if failed == processed:
+                    failed_ids = set(tweet_ids)
+                for item, result in self.article_refresh_outcomes.items():
+                    if item in failed_ids:
+                        result["status"] = "failed"
+                    elif failed == 0 or len(failed_ids) == failed:
+                        result.update(status="refreshed", body_observation="refreshed_export")
+        for item in failed_ids:
+            self.article_refresh_outcomes[item]["status"] = "failed"
+        path, _ = self._export_current()
+        try:
+            rows, _digest = _load_records(path)
+            selected = set(tweet_ids)
+            return [
+                normalize_tweetxvault_record(row, media_base_dir=self.media_base_dir)
+                for row in rows
+                if str(row.get("tweet_id") or row.get("id") or row.get("id_str")) in selected
+            ]
+        finally:
+            path.unlink(missing_ok=True)
+            path.parent.rmdir()
 
     def iter_bookmarks(self, cursor: SourceCursor | None) -> Iterator[SourceBookmark]:
         path, temporary = self._export()
         try:
             rows, digest = _load_records(path)
-            checkpoint = f"4:{digest}"
+            checkpoint = f"7:{digest}"
+            self.receipt.update(
+                {
+                    "export_rows": len(rows),
+                    "export_digest": digest,
+                    "stop_reason": self.receipt.get("stop_reason")
+                    if temporary
+                    else "export_import_only",
+                }
+            )
             if cursor is not None and cursor.value == checkpoint:
                 self._checkpoint = cursor
                 return
@@ -330,6 +472,7 @@ class TweetxvaultSource:
         finally:
             if temporary:
                 path.unlink(missing_ok=True)
+                path.parent.rmdir()
 
     def checkpoint(self) -> SourceCursor | None:
         return self._checkpoint

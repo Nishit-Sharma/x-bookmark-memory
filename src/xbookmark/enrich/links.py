@@ -3,8 +3,11 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from html import unescape
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
@@ -12,6 +15,24 @@ from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
 import httpx
 
 Resolver = Callable[[str], list[str]]
+
+
+class RetryableExtractionError(RuntimeError):
+    def __init__(self, retry_after: float | None = None) -> None:
+        super().__init__("retryable link extraction")
+        self.retry_after = retry_after
+
+
+def retry_delay(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        try:
+            return max(0.0, (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds())
+        except (ValueError, TypeError):
+            return None
 
 
 class UnsafeURL(ValueError):
@@ -37,6 +58,9 @@ class ExtractedPage:
     markdown: str
     text: str
     content_hash: str
+    evidence_status: str = "partial"
+    fetched_at: str | None = None
+    retry_after: float | None = None
 
 
 def socket_resolver(hostname: str) -> list[str]:
@@ -187,13 +211,17 @@ class LinkExtractor:
         content_type: str | None = "text/html",
         status: int | None = 200,
         resolved_url: str | None = None,
+        retry_after: str | None = None,
     ) -> ExtractedPage:
         if len(payload) > self.max_bytes:
             raise ValueError("linked page exceeded configured size limit")
         charset = "utf-8"
         if content_type and "charset=" in content_type.lower():
             charset = content_type.lower().split("charset=", 1)[1].split(";", 1)[0].strip()
-        html = payload.decode(charset, errors="replace")
+        try:
+            html = payload.decode(charset, errors="replace")
+        except LookupError:
+            html = payload.decode("utf-8", errors="replace")
         title: str | None = None
         author: str | None = None
         publication_date: str | None = None
@@ -237,7 +265,35 @@ class LinkExtractor:
             markdown = text
         text = re.sub(r"\n{3,}", "\n\n", unescape(text)).strip()
         markdown = markdown.strip() or text
+        evidence_status = "partial"
+        if status in {401, 403, 404, 410}:
+            evidence_status = "blocked"
+        elif status == 429 or (status is not None and status >= 500):
+            evidence_status = "retryable"
+        elif status is None or not 200 <= status < 300:
+            evidence_status = "blocked"
+        elif not content_type or content_type.split(";", 1)[0].strip().lower() not in {
+            "text/html",
+            "application/xhtml+xml",
+            "text/plain",
+        }:
+            evidence_status = "unsupported"
+        elif not text:
+            evidence_status = "empty"
+        elif (title or "").strip().lower() in {"just a moment...", "access denied"} or (
+            len(text) < 200
+            and any(
+                marker in text.lower()
+                for marker in ("enable javascript", "verify you are human", "subscribe to continue")
+            )
+        ):
+            evidence_status = "blocked"
+        # Usable extraction does not prove full-source coverage.
+        if evidence_status not in {"partial", "extracted"}:
+            text = markdown = ""
         return ExtractedPage(
+            evidence_status=evidence_status,
+            retry_after=retry_delay(retry_after),
             original_url=url,
             resolved_url=resolved_url or url,
             http_status=status,
@@ -251,10 +307,13 @@ class LinkExtractor:
         )
 
     def extract(self, url: str) -> ExtractedPage:
+        deadline = time.monotonic() + self.timeout_seconds
         current = url
         assert_public_http_url(current, resolver=self.resolver)
         with httpx.Client(timeout=self.timeout_seconds, follow_redirects=False) as client:
             for _ in range(self.max_redirects + 1):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("linked page total time budget exceeded")
                 target = resolve_public_http_target(current, resolver=self.resolver)
                 with client.stream(
                     "GET",
@@ -275,6 +334,8 @@ class LinkExtractor:
                     chunks: list[bytes] = []
                     total = 0
                     for chunk in response.iter_bytes():
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("linked page total time budget exceeded")
                         total += len(chunk)
                         if total > self.max_bytes:
                             raise ValueError("linked page exceeded configured size limit")
@@ -285,5 +346,6 @@ class LinkExtractor:
                         content_type=response.headers.get("content-type"),
                         status=response.status_code,
                         resolved_url=current,
+                        retry_after=response.headers.get("retry-after"),
                     )
         raise ValueError("linked page exceeded configured redirect limit")

@@ -33,6 +33,12 @@ class RecordingVisualIndex:
     def indexed_media_ids(self) -> set[str]:
         return set(self.records)
 
+    def pending_images(self, images, budget):
+        return [image for image in images if self.records.get(image.media_id) != image][:budget]
+
+    def matching_media_ids(self, images):
+        return {image.media_id for image in images if self.records.get(image.media_id) == image}
+
 
 class RecordingDocumentIndex:
     def __init__(self) -> None:
@@ -120,6 +126,7 @@ def test_incomplete_visual_coverage_resumes_after_download_failure(tmp_path: Pat
 
     failed = coordinator.process_static_images(budget=10, visual_index=visual)
     photo.write_text("recovered")
+    assert coordinator.queue.retry_failed(["mixed"]) == 1
     resumed = coordinator.process_static_images(budget=10, visual_index=visual)
 
     assert failed.failed == 1
@@ -167,7 +174,7 @@ def test_process_images_cli_reports_visual_coverage(tmp_path: Path, monkeypatch)
         ["map", "--no-open", "--data-dir", "{data_dir}"],
     ),
 )
-def test_sync_recall_and_map_process_new_static_images_before_use(
+def test_sync_recall_and_map_do_not_process_media_implicitly(
     tmp_path: Path, monkeypatch, command: list[str]
 ) -> None:
     data_dir = tmp_path / "data"
@@ -212,15 +219,15 @@ def test_sync_recall_and_map_process_new_static_images_before_use(
     )
 
     assert result.exit_code == 0, result.output
-    assert events[:2] == ["sync", "images"]
+    assert events[0] == "sync"
     if command[0] == "map":
-        assert events == ["sync", "images", "use"]
-    assert set(visual.records) == {"photo-1"}
-    assert "images: queued=1 claimed=2 completed=2 failed=0" in result.output
+        assert events == ["sync", "use"]
+    assert not visual.records
+    assert "images:" not in result.output
 
 
 @pytest.mark.parametrize("command", ("recall", "map"))
-def test_recall_and_map_keep_text_fallback_when_image_processing_fails(
+def test_recall_and_map_leave_image_processing_explicit(
     tmp_path: Path, monkeypatch, command: str
 ) -> None:
     data_dir = tmp_path / "data"
@@ -257,7 +264,7 @@ def test_recall_and_map_keep_text_fallback_when_image_processing_fails(
     result = CliRunner().invoke(cli.app, arguments)
 
     assert result.exit_code == 0, result.output
-    assert "images: visual_coverage=incomplete error=fixture visual failure" in result.output
+    assert "images:" not in result.output
     if command == "recall":
         assert '"tweet_id": "mixed"' in result.output
     else:
@@ -281,3 +288,35 @@ def test_foreground_image_pass_does_not_touch_visual_index_without_images(
         cli._run_foreground_images(db, cli.Settings.load())
     finally:
         db.close()
+
+
+def test_small_image_budget_progresses_to_later_images(tmp_path: Path):
+    db = ArchiveDB.open(tmp_path / "archive.sqlite3")
+    _seed(db, tmp_path)
+    coordinator = EnrichmentCoordinator(db, tmp_path, ocr_processor=FakeOCR())
+    visual = RecordingVisualIndex()
+    coordinator.process_static_images(budget=1, visual_index=visual)
+    # Add another independent bookmark/image to ensure an already indexed image uses no vector slot.
+    photo = tmp_path / "second.png"
+    photo.write_text("second")
+    db.upsert_source_bookmark(
+        SourceBookmark(
+            tweet_id="second",
+            canonical_url="https://x.com/u/status/second",
+            text="",
+            author=SourceAuthor(author_id="u", username="u", display_name="U"),
+            raw_payload={"id": "second"},
+            media=(
+                SourceMedia(
+                    media_id="photo-2",
+                    media_type="photo",
+                    source_url="https://example.com/two",
+                    local_source_path=str(photo),
+                ),
+            ),
+        )
+    )
+    for _ in range(5):
+        summary = coordinator.process_static_images(budget=1, visual_index=visual)
+    assert summary.coverage.indexed == 2
+    assert summary.coverage.complete

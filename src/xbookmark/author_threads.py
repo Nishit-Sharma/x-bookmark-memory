@@ -3,23 +3,39 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import subprocess
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from importlib.util import find_spec
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from xbookmark.config import Settings
-from xbookmark.db import ArchiveDB
-from xbookmark.provenance import canonical_json_hash
+if TYPE_CHECKING:
+    from xbookmark.config import Settings
+    from xbookmark.db import ArchiveDB
 
-VERSION = 1
+
+def canonical_json_hash(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+VERSION = 2
 CACHE_AGE = timedelta(hours=24)
 MAX_PAGES = 6
 MAX_POSTS = 60
+
+
+class ThreadSourceUnavailable(RuntimeError):
+    """The configured runtime cannot perform this optional reader action."""
+
+
 PageFetcher = Callable[[str, str | None], Awaitable[dict[str, Any]]]
 
 
@@ -248,13 +264,18 @@ async def traverse(
 
 async def _live_thread(root_id: str, author_id: str, settings: Settings) -> dict[str, Any]:
     """Use the installed tweetxvault reader and its existing account configuration."""
+    if settings.tweetxvault_source_runtime is not None:
+        return await asyncio.to_thread(_isolated_thread, root_id, author_id, settings)
+    if find_spec("tweetxvault") is None:
+        raise ThreadSourceUnavailable("thread_reader_not_installed")
     deadline = (
         asyncio.get_running_loop().time() + min(settings.tweetxvault_timeout_seconds, 90.0) - 1.0
     )
     if settings.tweetxvault_browser == "helium":
-        from xbookmark.helium import install_helium_support
+        import runpy
 
-        install_helium_support()
+        compat = runpy.run_path(str(Path(__file__).with_name("helium.py")))
+        compat["install_helium_support"]()
     config_mod = import_module("tweetxvault.config")
     auth_mod = import_module("tweetxvault.auth")
     base = import_module("tweetxvault.client.base")
@@ -315,9 +336,18 @@ def inspect_author_thread(
     root_id = str(detail["tweet_id"])
     document_id = f"author-thread:{root_id}"
     row = db.connection.execute(
-        "SELECT provenance_json FROM documents WHERE document_id = ?", (document_id,)
+        "SELECT provenance_json FROM documents WHERE document_id = ? AND active=1", (document_id,)
     ).fetchone()
     cached = json.loads(row["provenance_json"]) if row else None
+    author_id = _valid_id(detail.get("author", {}).get("author_id"))
+    input_hash = canonical_json_hash(detail.get("raw_payload", {}))
+    if cached and (
+        cached.get("version") != VERSION
+        or cached.get("author_id") != author_id
+        or cached.get("root_tweet_id") != root_id
+        or cached.get("input_hash") != input_hash
+    ):
+        cached = None
     if cached and cached.get("version") == VERSION:
         age = datetime.now(UTC) - datetime.fromisoformat(cached["fetched_at"])
         if offline or (not refresh and age < CACHE_AGE):
@@ -347,7 +377,13 @@ def inspect_author_thread(
         missing_socks = (
             isinstance(exc, ImportError) and "socksio" in str(exc) and find_spec("socksio") is None
         )
-        reason = "missing_socksio" if missing_socks else "fetch_failed"
+        reason = (
+            str(exc)
+            if isinstance(exc, ThreadSourceUnavailable)
+            else "missing_socksio"
+            if missing_socks
+            else "fetch_failed"
+        )
         result = {**unavailable, "stop_reason": reason, "error_type": type(exc).__name__}
     if not result["posts"]:
         if cached:
@@ -362,6 +398,7 @@ def inspect_author_thread(
                 },
             }
         return result
+    result["input_hash"] = input_hash
     # Refresh can expose fewer replies; retain earlier evidence separately, never call it fresh.
     if cached:
         new_ids = {p["tweet_id"] for p in result["posts"]}
@@ -384,3 +421,68 @@ def inspect_author_thread(
         canonical_json_hash({"posts": result["posts"]}),
     )
     return {**result, "cache": "fresh"}
+
+
+def bounded_thread_evidence(
+    result: dict[str, Any], *, offset: int = 0, max_chars: int = 8000
+) -> dict[str, Any]:
+    """Bound inspected text separately from historical thread bodies and raw payloads."""
+    from xbookmark.evidence import redacted
+
+    output = dict(redacted(result))
+    historical = output.pop("previously_observed_posts", [])
+    output["previously_observed_post_count"] = len(historical)
+    remaining = max_chars
+    bounded = []
+    for post in output.get("posts", [])[:MAX_POSTS]:
+        item = dict(post)
+        text = str(item.get("text", ""))
+        item["text"] = text[offset : offset + remaining]
+        remaining -= len(item["text"])
+        item["offset"] = offset
+        item["next_offset"] = offset + len(item["text"])
+        item["has_more"] = item["next_offset"] < len(text)
+        item["offset_basis"] = "sanitized_text"
+        bounded.append(item)
+    output["posts"] = bounded
+    return output
+
+
+def _isolated_thread(root_id: str, author_id: str, settings: Settings) -> dict[str, Any]:
+    runtime = settings.tweetxvault_source_runtime
+    assert runtime is not None
+    runtime = runtime.expanduser().absolute()
+    package = Path(__file__).parent
+    args = [
+        str(runtime / "bin/python"),
+        "-I",
+        "-S",
+        "-B",
+        str(package / "source_runtime.py"),
+        str(runtime),
+        str(package / "source-base-lock.txt"),
+        "thread",
+        "read",
+        root_id,
+        author_id,
+        "--timeout",
+        str(min(settings.tweetxvault_timeout_seconds, 90.0)),
+    ]
+    if settings.tweetxvault_browser:
+        args += ["--browser", settings.tweetxvault_browser]
+    if settings.tweetxvault_profile_path:
+        args += ["--profile-path", str(settings.tweetxvault_profile_path.expanduser())]
+    try:
+        completed = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=min(settings.tweetxvault_timeout_seconds, 90.0),
+        )
+        result = json.loads(completed.stdout)
+        if not isinstance(result, dict) or not isinstance(result.get("posts"), list):
+            raise ValueError("invalid thread result")
+        return result
+    except (subprocess.SubprocessError, ValueError):
+        raise ThreadSourceUnavailable("isolated_thread_read_failed") from None

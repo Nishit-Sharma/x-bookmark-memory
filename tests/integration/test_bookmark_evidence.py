@@ -64,14 +64,16 @@ def test_show_evidence_reports_sources_and_media_without_raw_payload(tmp_path: P
     media = {item["media_id"]: item for item in evidence["media"]}
     assert media["v1"]["media_type"] == "video"
     assert media["v1"]["download_status"] == "pending"
-    assert media["v1"]["local_relative_path"] is None
-    assert media["p1"]["error_state"] == "HTTP 403"
+    assert "local_relative_path" not in media["v1"]
+    assert media["p1"]["has_error"] is True
+    assert "error_state" not in media["p1"]
     assert media["p1"]["has_ocr_text"] is False
-    assert media["p2"]["local_relative_path"] == "media/sha256/fixture.png"
+    assert "local_relative_path" not in media["p2"]
     assert media["p2"]["has_ocr_text"] is True
     assert {
         "document_id": "linked_page:901:fixture",
         "kind": "linked_page",
+        "active": True,
         "content_hash": "fixture-content-hash",
         "provenance": {"url": "https://github.com/owner/assets", "provider": "fixture"},
     } in evidence["documents"]
@@ -80,7 +82,9 @@ def test_show_evidence_reports_sources_and_media_without_raw_payload(tmp_path: P
     assert "omitted linked page text" not in result.output
     assert "omitted OCR text" not in result.output
 
-    original = CliRunner().invoke(app, ["show", "901", "--no-thread", "--data-dir", str(tmp_path)])
+    original = CliRunner().invoke(
+        app, ["show", "901", "--raw", "--no-thread", "--data-dir", str(tmp_path)]
+    )
     assert json.loads(original.output)["raw_payload"] == {
         "internal_export_field": "must-not-be-in-compact-evidence"
     }

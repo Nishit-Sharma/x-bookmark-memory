@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import suppress
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -27,9 +27,16 @@ class VisualImageRecord:
 class LanceVisualIndex:
     TABLE_NAME = "visual_images"
 
-    def __init__(self, index_dir: Path, embeddings: VisualEmbeddingProvider) -> None:
+    def __init__(
+        self,
+        index_dir: Path,
+        embeddings: VisualEmbeddingProvider,
+        *,
+        current_media: Callable[[str | None, str | None, str | None], bool] | None = None,
+    ) -> None:
         self.index_dir = index_dir
         self.embeddings = embeddings
+        self.current_media = current_media
 
     def _connect(self) -> Any:
         try:
@@ -85,7 +92,7 @@ class LanceVisualIndex:
             else {}
         )
         if any(not self._encoder_matches(row) for row in existing.values()):
-            return self.rebuild(images)
+            raise RuntimeError("visual model changed; explicit full visual rebuild required")
         pending = [
             image for image in images if not self._matches(existing.get(image.media_id), image)
         ]
@@ -99,6 +106,30 @@ class LanceVisualIndex:
                 "media_id"
             ).when_matched_update_all().when_not_matched_insert_all().execute(rows)
         return len(rows)
+
+    def pending_images(
+        self, images: list[VisualImageRecord], budget: int
+    ) -> list[VisualImageRecord]:
+        table = self._open_table()
+        existing = (
+            {str(row["media_id"]): row for row in table.to_arrow().to_pylist()}
+            if table is not None
+            else {}
+        )
+        return [
+            image for image in images if not self._matches(existing.get(image.media_id), image)
+        ][:budget]
+
+    def matching_media_ids(self, images: list[VisualImageRecord]) -> set[str]:
+        table = self._open_table()
+        existing = (
+            {str(row["media_id"]): row for row in table.to_arrow().to_pylist()}
+            if table is not None
+            else {}
+        )
+        return {
+            image.media_id for image in images if self._matches(existing.get(image.media_id), image)
+        }
 
     def _matches(self, row: dict[str, Any] | None, image: VisualImageRecord) -> bool:
         return row is not None and (
@@ -119,9 +150,7 @@ class LanceVisualIndex:
         images = self._unique(images)
         db = self._connect()
         if not images:
-            with suppress(Exception):
-                db.drop_table(self.TABLE_NAME)
-            return 0
+            raise ValueError("empty visual rebuild refused; retained index is unchanged")
         rows = self._rows(images)
         db.create_table(self.TABLE_NAME, data=rows, mode="overwrite")
         return len(rows)
@@ -155,6 +184,10 @@ class LanceVisualIndex:
             row["vector"]
             for row in self._current_rows()
             if str(row["parent_tweet_id"]) == parent_tweet_id
+            and self.current_media is not None
+            and self.current_media(
+                str(row["media_id"]), parent_tweet_id, str(row.get("source_hash") or "")
+            )
         ]
         if not source:
             return []
@@ -172,12 +205,17 @@ class LanceVisualIndex:
             if not self._encoder_matches(row):
                 continue
             parent_id = str(row["parent_tweet_id"])
+            if self.current_media is not None and not self.current_media(
+                str(row["media_id"]), parent_id, str(row.get("source_hash") or "") or None
+            ):
+                continue
             if parent_id in seen:
                 continue
             seen.add(parent_id)
             output.append(
                 IndexHit(
                     document_id=f"visual:{row['media_id']}",
+                    content_hash=str(row.get("source_hash") or "") or None,
                     parent_tweet_id=parent_id,
                     kind="visual_image",
                     matched_modalities=("visual",),
