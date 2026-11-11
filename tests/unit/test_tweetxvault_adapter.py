@@ -73,7 +73,10 @@ def test_tweetxvault_executable_syncs_bookmarks_before_export(tmp_path: Path, mo
         class Result:
             stdout = ""
 
-        return Result()
+        result = Result()
+        if "--help" in args:
+            result.stdout = "--backfill --limit --skip-embed"
+        return result
 
     monkeypatch.setattr("xbookmark.ingest.tweetxvault.subprocess.run", fake_run)
     source = TweetxvaultSource(executable="tweetxvault")
@@ -81,17 +84,22 @@ def test_tweetxvault_executable_syncs_bookmarks_before_export(tmp_path: Path, mo
     rows = list(source.iter_bookmarks(None))
 
     assert rows[0].tweet_id == "7001"
-    assert calls[0] == [
+    assert calls[0] == ["tweetxvault", "sync", "bookmarks", "--help"]
+    assert calls[1] == [
         "tweetxvault",
         "sync",
         "bookmarks",
         "--skip-enrich",
+        "--skip-embed",
         "--skip-articles",
         "--skip-media",
         "--skip-unfurl",
         "--skip-threads",
+        "--backfill",
+        "--limit",
+        "5",
     ]
-    assert calls[1][:-1] == [
+    assert calls[2][:-1] == [
         "tweetxvault",
         "export",
         "json",
@@ -99,7 +107,7 @@ def test_tweetxvault_executable_syncs_bookmarks_before_export(tmp_path: Path, mo
         "bookmarks",
         "--out",
     ]
-    assert Path(calls[1][-1]).name.startswith("xbookmark-tweetxvault-")
+    assert Path(calls[2][-1]).name.startswith("xbookmark-tweetxvault-")
 
 
 def test_tweetxvault_passes_browser_profile_and_timeout(tmp_path: Path, monkeypatch) -> None:
@@ -109,6 +117,9 @@ def test_tweetxvault_passes_browser_profile_and_timeout(tmp_path: Path, monkeypa
         calls.append((list(args), timeout))
         if "--out" in args:
             Path(args[args.index("--out") + 1]).write_text(json.dumps(_payload()))
+        from types import SimpleNamespace
+
+        return SimpleNamespace(stdout="--backfill --limit --skip-embed" if "--help" in args else "")
 
     monkeypatch.setattr("xbookmark.ingest.tweetxvault.subprocess.run", fake_run)
     list(
@@ -120,16 +131,20 @@ def test_tweetxvault_passes_browser_profile_and_timeout(tmp_path: Path, monkeypa
         ).iter_bookmarks(None)
     )
 
-    assert calls[0] == (
+    assert calls[1] == (
         [
             "tweetxvault-helium",
             "sync",
             "bookmarks",
             "--skip-enrich",
+            "--skip-embed",
             "--skip-articles",
             "--skip-media",
             "--skip-unfurl",
             "--skip-threads",
+            "--backfill",
+            "--limit",
+            "5",
             "--browser",
             "helium",
             "--profile-path",
@@ -260,7 +275,7 @@ def test_tweetxvault_rejects_local_media_outside_its_data_dir(tmp_path: Path) ->
     assert row.media[0].local_source_path is None
 
 
-def test_tweetxvault_drops_volatile_sync_timestamps() -> None:
+def test_tweetxvault_preserves_exact_raw_sync_fields() -> None:
     payload = _payload()[0]
     payload["synced_at"] = "2026-08-25T00:00:00Z"
     payload["collection"] = {
@@ -274,13 +289,13 @@ def test_tweetxvault_drops_volatile_sync_timestamps() -> None:
 
     row = normalize_tweetxvault_record(payload)
 
-    assert "synced_at" not in row.raw_payload
-    assert "synced_at" not in row.raw_payload["collection"]
-    assert "views" not in row.raw_payload["raw_json"]
-    assert row.raw_payload["raw_json"]["legacy"] == {"full_text": "keep me"}
+    assert row.raw_payload["synced_at"] == "2026-08-25T00:00:00Z"
+    assert row.raw_payload["collection"]["synced_at"] == "2026-08-25T00:00:00Z"
+    assert row.raw_payload["raw_json"]["views"] == {"count": "100"}
+    assert row.raw_payload["raw_json"]["legacy"] == {"favorite_count": 10, "full_text": "keep me"}
 
 
-def test_tweetxvault_checkpoint_ignores_volatile_sync_timestamps(tmp_path: Path) -> None:
+def test_tweetxvault_checkpoint_preserves_changed_source_snapshots(tmp_path: Path) -> None:
     export = tmp_path / "bookmarks.json"
     payload = _payload()
     payload[0]["collection"] = {"type": "bookmark", "synced_at": "first"}
@@ -293,7 +308,7 @@ def test_tweetxvault_checkpoint_ignores_volatile_sync_timestamps(tmp_path: Path)
     export.write_text(json.dumps(payload), encoding="utf-8")
     second = TweetxvaultSource(export_path=export)
 
-    assert list(second.iter_bookmarks(checkpoint)) == []
+    assert len(list(second.iter_bookmarks(checkpoint))) == 1
 
 
 def test_tweetxvault_failure_gives_auth_recovery_without_command_output(monkeypatch) -> None:
@@ -306,7 +321,7 @@ def test_tweetxvault_failure_gives_auth_recovery_without_command_output(monkeypa
 
     monkeypatch.setattr("xbookmark.ingest.tweetxvault.subprocess.run", fail)
 
-    with pytest.raises(RuntimeError, match="tweetxvault auth check") as error:
+    with pytest.raises(RuntimeError, match="authentication not established") as error:
         list(TweetxvaultSource(executable="tweetxvault").iter_bookmarks(None))
 
     assert "sensitive cookie details" not in str(error.value)

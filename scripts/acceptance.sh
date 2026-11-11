@@ -11,6 +11,13 @@ RESTORED="$TMP/restored"
 BACKUP="$TMP/archive.tar.gz"
 JSONL="$TMP/bookmarks.jsonl"
 MARKDOWN="$TMP/markdown"
+export XBOOKMARK_CONFIG_PATH="$TMP/no-user-config.toml"
+export XBOOKMARK_ALLOW_EXTERNAL_VISION=false
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
+if [ "${XBOOKMARK_SKIP_MODEL_ACCEPTANCE:-0}" = "1" ]; then
+  export XBOOKMARK_TEXT_SEARCH_ONLY=1
+fi
 export PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
 
 xbookmark_cmd() {
@@ -47,7 +54,7 @@ assert_xbookmark_output '"matched_document_kind": "x_article"' \
 assert_xbookmark_output 'Checkpoint compaction preserves episodic recall' show 900 --no-thread --data-dir "$DATA"
 
 # Queue the documented enrichment work without making acceptance depend on the public internet.
-assert_xbookmark_output '^queued=' enrich --budget 0 --data-dir "$DATA"
+assert_xbookmark_output '^queued=' enrich --tweet-id 900 --budget 0 --data-dir "$DATA"
 
 xbookmark_cmd export jsonl "$JSONL" --data-dir "$DATA" >/dev/null
 test "$(wc -l < "$JSONL")" -eq 4
@@ -61,7 +68,9 @@ assert_xbookmark_output '"tweet_id": "900"' \
   search 'checkpoint compaction' --data-dir "$RESTORED"
 xbookmark_cmd doctor --data-dir "$RESTORED" >/dev/null
 
-if "$PYTHON" - <<'PY' >/dev/null 2>&1
+if [ "${XBOOKMARK_SKIP_MODEL_ACCEPTANCE:-0}" = "1" ]; then
+  printf 'SKIP: semantic model acceptance explicitly deferred\n'
+elif "$PYTHON" - <<'PY' >/dev/null 2>&1
 import lancedb  # noqa: F401
 import fastembed  # noqa: F401
 PY
@@ -78,4 +87,4 @@ else
   if [ "${status:-0}" -eq 2 ]; then exit 2; fi
 fi
 
-printf 'acceptance: PASS\n'
+printf 'acceptance: core PASS; semantic gate separate\n'

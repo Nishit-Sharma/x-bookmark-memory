@@ -117,6 +117,7 @@ def test_search_cli_visual_mode_doubles_visual_weight(
                     parent_tweet_id="1002",
                     matched_modalities=("visual",),
                     matched_media_id="m1",
+                    content_hash="fixturehash",
                     visual_rank=1,
                 )
             ]
@@ -125,6 +126,11 @@ def test_search_cli_visual_mode_doubles_visual_weight(
             return []
 
     _seed(tmp_path, fixture_dir)
+    from types import SimpleNamespace
+
+    db = ArchiveDB.open(tmp_path / "archive.sqlite3")
+    db.store_media_asset("m1", SimpleNamespace(relative_path="fixture.png", sha256="fixturehash"))
+    db.close()
     monkeypatch.setattr(cli, "_hybrid_if_available", lambda db: FakeHybrid())
     monkeypatch.setattr(cli, "_visual_if_available", lambda db: FakeVisual())
 

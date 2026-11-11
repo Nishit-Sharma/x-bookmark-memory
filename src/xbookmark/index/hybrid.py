@@ -64,6 +64,7 @@ def reciprocal_rank_fusion(
         output.append(
             IndexHit(
                 document_id=source.document_id,
+                content_hash=source.content_hash,
                 parent_tweet_id=source.parent_tweet_id,
                 kind=source.kind,
                 text=source.text,
@@ -87,7 +88,22 @@ def parent_reciprocal_rank_fusion(
     combined: dict[str, dict[str, Any]] = {}
     for position, hit in enumerate(text, start=1):
         parent_id = hit.parent_tweet_id
-        if not parent_id or parent_id in combined:
+        if not parent_id:
+            continue
+        if parent_id in combined:
+            old = combined[parent_id]["text"]
+            keyword = min(
+                [v for v in (old.keyword_rank, hit.keyword_rank) if v is not None], default=None
+            )
+            dense = min(
+                [v for v in (old.dense_rank, hit.dense_rank) if v is not None], default=None
+            )
+            combined[parent_id]["text"] = old.model_copy(
+                update={"keyword_rank": keyword, "dense_rank": dense}
+            )
+            combined[parent_id]["support"] = sum(
+                1.0 / (k + rank) for rank in (keyword, dense) if rank is not None
+            )
             continue
         rank = hit.text_rank or position
         combined[parent_id] = {
@@ -95,8 +111,15 @@ def parent_reciprocal_rank_fusion(
             "visual": None,
             "text_rank": rank,
             "visual_rank": None,
-            "score": 1.0 / (k + rank),
+            "score": 0.0,
+            "support": sum(
+                1.0 / (k + r) for r in (hit.keyword_rank, hit.dense_rank) if r is not None
+            )
+            or 1.0 / (k + rank),
         }
+    for rank, entry in enumerate(sorted(combined.values(), key=lambda item: -item["support"]), 1):
+        entry["text_rank"] = rank
+        entry["score"] = 1.0 / (k + rank)
     seen_visual: set[str] = set()
     for position, hit in enumerate(visual, start=1):
         parent_id = hit.parent_tweet_id
@@ -130,6 +153,7 @@ def parent_reciprocal_rank_fusion(
         output.append(
             IndexHit(
                 document_id=source.document_id,
+                content_hash=source.content_hash,
                 parent_tweet_id=parent_id,
                 kind=text_hit.kind if text_hit else "visual_image",
                 text=text_hit.text if text_hit else "",
@@ -171,6 +195,11 @@ class LanceHybridIndex(HybridIndexBackend):
     def index_documents(self, documents: list[DocumentRecord]) -> int:
         if not documents:
             return 0
+        table = self._open_table()
+        if table is not None:
+            models = table.to_arrow().select(["model_id"]).to_pylist()
+            if any(row["model_id"] != self.embeddings.model_id for row in models):
+                raise RuntimeError("text model changed; explicit reindex --full required")
         vectors = self.embeddings.embed([document.text for document in documents])
         if len(vectors) != len(documents):
             raise RuntimeError("embedding count did not match document count")
@@ -200,6 +229,27 @@ class LanceHybridIndex(HybridIndexBackend):
             table.create_fts_index("text", replace=True)
         return len(documents)
 
+    def rebuild(self, documents: list[DocumentRecord]) -> int:
+        if not documents:
+            raise ValueError("empty full rebuild is refused; retained index is unchanged")
+        vectors = self.embeddings.embed([d.text for d in documents])
+        if len(vectors) != len(documents):
+            raise RuntimeError("embedding count did not match document count")
+        rows = [
+            {
+                "document_id": d.document_id,
+                "parent_tweet_id": d.parent_tweet_id,
+                "kind": d.kind,
+                "text": d.text,
+                "content_hash": d.content_hash,
+                "model_id": self.embeddings.model_id,
+                "vector": v,
+            }
+            for d, v in zip(documents, vectors, strict=True)
+        ]
+        self._connect().create_table(self.TABLE_NAME, data=rows, mode="overwrite")
+        return len(rows)
+
     def is_available(self) -> bool:
         return self._open_table() is not None
 
@@ -209,6 +259,9 @@ class LanceHybridIndex(HybridIndexBackend):
         table = self._open_table()
         if table is None:
             return []
+        model_rows = table.to_arrow().select(["model_id"]).to_pylist()
+        if any(row["model_id"] != self.embeddings.model_id for row in model_rows):
+            raise RuntimeError("text model changed; explicit reindex --full required")
         candidate_limit = max(limit * 4, 20)
         keyword: list[IndexHit] = []
         dense: list[IndexHit] = []
@@ -221,6 +274,7 @@ class LanceHybridIndex(HybridIndexBackend):
             keyword = [
                 IndexHit(
                     document_id=str(row["document_id"]),
+                    content_hash=str(row.get("content_hash") or "") or None,
                     parent_tweet_id=str(row["parent_tweet_id"]),
                     kind=str(row.get("kind") or "tweet"),
                     text=str(row.get("text") or ""),
@@ -238,6 +292,7 @@ class LanceHybridIndex(HybridIndexBackend):
         dense = [
             IndexHit(
                 document_id=str(row["document_id"]),
+                content_hash=str(row.get("content_hash") or "") or None,
                 parent_tweet_id=str(row["parent_tweet_id"]),
                 kind=str(row.get("kind") or "tweet"),
                 text=str(row.get("text") or ""),

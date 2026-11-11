@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from datetime import UTC
+
 from xbookmark.db import ArchiveDB
+from xbookmark.evidence import domain_matches
 from xbookmark.index.embeddings import OptionalFeatureUnavailable
 from xbookmark.index.fts import exact_search
 from xbookmark.index.hybrid import HybridSearchBackend, parent_reciprocal_rank_fusion
@@ -19,6 +22,7 @@ class SearchService:
         self.db = db
         self.hybrid_index = hybrid_index
         self.visual_index = visual_index
+        self.warnings: list[str] = []
 
     def search(
         self,
@@ -35,14 +39,29 @@ class SearchService:
             return exact_search(self.db, parsed, limit=limit)
 
         exact_hits = exact_search(self.db, parsed, limit=limit)
-        semantic_hits = (
-            self.hybrid_index.search(parsed, limit=max(limit * 4, 20))
-            if self.hybrid_index is not None
-            else []
-        )
-        visual_hits = self._visual_search(parsed, max(limit * 4, 20))
+        self.warnings = []
+        try:
+            semantic_hits = (
+                self.hybrid_index.search(parsed, limit=max(limit * 8, 100))
+                if self.hybrid_index is not None
+                else []
+            )
+        except Exception as exc:
+            self.warnings.append(f"text semantic backend unavailable: {type(exc).__name__}")
+            semantic_hits = []
+        visual_hits = [
+            hit
+            for hit in self._visual_search(parsed, max(limit * 4, 20))
+            if self.db.current_visual(hit.matched_media_id, hit.parent_tweet_id, hit.content_hash)
+        ]
         if not semantic_hits and not visual_hits:
             return exact_hits
+        semantic_hits = [
+            hit
+            for hit in semantic_hits
+            if (parsed.kind is None or hit.kind == parsed.kind)
+            and self.db.current_document(hit.document_id, hit.parent_tweet_id, hit.content_hash)
+        ]
         text_hits = self._index_hits(exact_hits)
         text_hits.extend(semantic_hits)
         hits = parent_reciprocal_rank_fusion(
@@ -62,6 +81,8 @@ class SearchService:
                 continue
             result = self.db.search_result_for_tweet(
                 tweet_id,
+                matched_document_id=hit.document_id,
+                expected_hash=hit.content_hash,
                 matched_document_kind=hit.kind,
                 matched_modalities=hit.matched_modalities,
                 matched_media_id=hit.matched_media_id,
@@ -77,13 +98,18 @@ class SearchService:
             if not self._matches_filters(result, parsed):
                 continue
             output.append(result)
+        if len(output) < limit:
+            self.warnings.append(
+                "retrieval is bounded; unreturned filtered or alternate-query matches may remain"
+            )
         return output
 
     @staticmethod
     def _index_hits(results: list[SearchResult]) -> list[IndexHit]:
         return [
             IndexHit(
-                document_id=f"exact:{result.tweet_id}",
+                document_id=result.matched_document_id or f"tweet:{result.tweet_id}",
+                content_hash=result.content_hash,
                 parent_tweet_id=result.tweet_id,
                 kind=result.matched_document_kind,
                 text=result.snippet,
@@ -98,7 +124,8 @@ class SearchService:
             return []
         try:
             return self.visual_index.search(query, limit)
-        except Exception:
+        except Exception as exc:
+            self.warnings.append(f"visual backend unavailable: {type(exc).__name__}")
             # Visual coverage is optional; text retrieval remains authoritative.
             return []
 
@@ -111,14 +138,18 @@ class SearchService:
             return False
         if query.domain:
             domain = query.domain.lower()
-            if not any(
-                item.lower() == domain or item.lower().endswith(f".{domain}")
-                for item in result.linked_domains
-            ):
+            if not any(domain_matches("https://" + item, domain) for item in result.linked_domains):
                 return False
-        if query.after and (result.saved_at is None or result.saved_at.date() <= query.after):
+        saved_date = (
+            result.saved_at.replace(tzinfo=UTC).date()
+            if result.saved_at and result.saved_at.tzinfo is None
+            else result.saved_at.astimezone(UTC).date()
+            if result.saved_at
+            else None
+        )
+        if query.after and (saved_date is None or saved_date <= query.after):
             return False
-        if query.before and (result.saved_at is None or result.saved_at.date() >= query.before):
+        if query.before and (saved_date is None or saved_date >= query.before):
             return False
         if query.folder:
             detail = self.db.get_bookmark(result.tweet_id)
@@ -142,7 +173,16 @@ class SearchService:
             if self.hybrid_index is not None
             else []
         )
-        visual_hits = self._visual_related(tweet_id, parsed, candidate_limit)
+        text_hits = [
+            hit
+            for hit in text_hits
+            if self.db.current_document(hit.document_id, hit.parent_tweet_id, hit.content_hash)
+        ]
+        visual_hits = [
+            hit
+            for hit in self._visual_related(tweet_id, parsed, candidate_limit)
+            if self.db.current_visual(hit.matched_media_id, hit.parent_tweet_id, hit.content_hash)
+        ]
         hits = parent_reciprocal_rank_fusion(
             text_hits,
             visual_hits,
@@ -156,6 +196,8 @@ class SearchService:
                 continue
             result = self.db.search_result_for_tweet(
                 candidate_id,
+                matched_document_id=hit.document_id,
+                expected_hash=hit.content_hash,
                 matched_document_kind=hit.kind,
                 matched_modalities=hit.matched_modalities,
                 matched_media_id=hit.matched_media_id,

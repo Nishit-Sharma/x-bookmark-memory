@@ -1,11 +1,14 @@
-# Operations
+# Candidate operations
+
+Production activation and real-data repair are not performed by the candidate installer.
+Read [repair-plan.md](repair-plan.md) and [evidence-contract.md](evidence-contract.md) first.
 
 ## Run a sync
 
 Use the default `tweetxvault` adapter:
 
 ```sh
-xbookmark sync --enrich-budget 100
+xbookmark sync --no-enrich
 ```
 
 `tweetxvault` owns X session authentication. X Bookmark Memory runs `tweetxvault sync bookmarks` before its documented JSON export command and does not copy browser cookies into its database.
@@ -24,7 +27,7 @@ xbookmark recall 'query terms' --limit 12
 prints JSON results, and exits. Inspect a result with `xbookmark show <tweet-id>`.
 No MCP server or background worker is involved.
 
-Recall checks text and visual indexes and returns each bookmark once. Use
+Recall checks available text and visual indexes and returns each bookmark once; missing or failed processors remain coverage gaps. Media inference is explicit. Use
 `--visual` for layout, component, style, design, or inspiration requests, then
 inspect the local image identified by `matched_media_id` before relying on it.
 
@@ -33,7 +36,7 @@ inspect the local image identified by `matched_media_id` before relying on it.
 Run the resumable foreground backfill after installing the search and enrichment extras:
 
 ```sh
-xbookmark process-images --budget 100000
+xbookmark process-images --budget 10
 ```
 
 The command reports Visual Coverage and exits; rerun it after a failed download
@@ -66,7 +69,7 @@ Create a disaster-recovery archive:
 xbookmark backup ~/Backups/xbookmark-$(date +%F).tar.gz
 ```
 
-The backup contains the SQLite database, media, LanceDB index when present, a redacted config copy, version metadata, and SHA-256 hashes. `--include-secrets` disables config redaction and should only be used when the backup destination has equivalent protection to the original secrets.
+The backup contains the SQLite database, media, LanceDB index when present, a redacted config copy, version metadata, and SHA-256 hashes. The SQLite/raw archive remains private even with config redaction. `--include-secrets` disables config redaction and should only be used when the backup destination has equivalent protection to the original secrets.
 
 Restore into a dedicated archive directory:
 

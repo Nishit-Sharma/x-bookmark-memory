@@ -5,9 +5,11 @@ from pathlib import Path
 from typing import Any
 
 from xbookmark.db import ArchiveDB
+from xbookmark.export.jsonl import portable_bookmark
 
 
 def _render(detail: dict[str, Any]) -> str:
+    detail = portable_bookmark(detail)
     author = detail.get("author") or {}
     lines = [
         f"# @{author.get('username', 'unknown')} on X",

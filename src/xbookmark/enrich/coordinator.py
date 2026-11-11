@@ -3,17 +3,20 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 from xbookmark.config import Settings
 from xbookmark.db import ArchiveDB
-from xbookmark.enrich.links import LinkExtractor
+from xbookmark.enrich.links import ExtractedPage, LinkExtractor, RetryableExtractionError
 from xbookmark.enrich.ocr import OCRProcessor, OCRResult
 from xbookmark.enrich.threads import build_thread_document
 from xbookmark.enrich.transcript import FasterWhisperTranscriber, TranscriptResult
 from xbookmark.enrich.vision import VisionProcessor, VisionResult
+from xbookmark.evidence import safe_error
 from xbookmark.index.reindex import DocumentIndex, ReindexService
 from xbookmark.index.visual import VisualImageRecord
 from xbookmark.jobs.queue import JobQueue
@@ -41,6 +44,12 @@ class VisualIndexLike(Protocol):
 
     def indexed_media_ids(self) -> set[str]: ...
 
+    def pending_images(
+        self, images: list[VisualImageRecord], budget: int
+    ) -> list[VisualImageRecord]: ...
+
+    def matching_media_ids(self, images: list[VisualImageRecord]) -> set[str]: ...
+
 
 @dataclass(frozen=True)
 class VisualCoverage:
@@ -65,12 +74,12 @@ class StaticImageProcessingSummary:
 
 
 class EnrichmentCoordinator:
-    LINK_PROCESSOR_VERSION = "link-v1"
-    MEDIA_PROCESSOR_VERSION = "media-v1"
-    THREAD_PROCESSOR_VERSION = "thread-v1"
-    OCR_PROCESSOR_VERSION = "ocr-v1"
-    VISION_PROCESSOR_VERSION = "vision-v1"
-    TRANSCRIPT_PROCESSOR_VERSION = "transcript-v1"
+    LINK_PROCESSOR_VERSION = "link-v2"
+    MEDIA_PROCESSOR_VERSION = "media-v2"
+    THREAD_PROCESSOR_VERSION = "thread-v2"
+    OCR_PROCESSOR_VERSION = "ocr-v2"
+    VISION_PROCESSOR_VERSION = "vision-v2"
+    TRANSCRIPT_PROCESSOR_VERSION = "transcript-v2"
     VISUAL_PROCESSOR_VERSION = "visual-v1"
 
     def __init__(
@@ -95,7 +104,9 @@ class EnrichmentCoordinator:
         self.ocr_processor = ocr_processor or OCRProcessor()
         self.vision_processor = vision_processor
         self.transcriber = transcriber or FasterWhisperTranscriber()
-        self.audio_extractor = audio_extractor or FFmpegAudioExtractor()
+        self.audio_extractor = audio_extractor or FFmpegAudioExtractor(
+            max_seconds=transcription_max_seconds
+        )
         self.transcription_max_seconds = transcription_max_seconds
         self.transcription_max_bytes = transcription_max_bytes
 
@@ -120,7 +131,13 @@ class EnrichmentCoordinator:
                     self.queue.enqueue(
                         f"ocr:{media_id}:{digest}:{self.OCR_PROCESSOR_VERSION}",
                         "ocr",
-                        {"media_id": media_id},
+                        {
+                            "media_id": media_id,
+                            "tweet_id": str(media["tweet_id"]),
+                            "expected_url": media["source_url"],
+                            "expected_local_path": media.get("local_source_path"),
+                            "expected_sha": media.get("file_sha256"),
+                        },
                     )
                 )
             if self.vision_processor is not None and not media.get("vision_description"):
@@ -128,7 +145,13 @@ class EnrichmentCoordinator:
                     self.queue.enqueue(
                         f"vision:{media_id}:{digest}:{self.VISION_PROCESSOR_VERSION}",
                         "vision",
-                        {"media_id": media_id},
+                        {
+                            "media_id": media_id,
+                            "tweet_id": str(media["tweet_id"]),
+                            "expected_url": media["source_url"],
+                            "expected_local_path": media.get("local_source_path"),
+                            "expected_sha": media.get("file_sha256"),
+                        },
                     )
                 )
         if self._is_audio_video(media_type) and not media.get("transcript"):
@@ -136,7 +159,13 @@ class EnrichmentCoordinator:
                 self.queue.enqueue(
                     f"transcript:{media_id}:{digest}:{self.TRANSCRIPT_PROCESSOR_VERSION}",
                     "transcript",
-                    {"media_id": media_id},
+                    {
+                        "media_id": media_id,
+                        "tweet_id": str(media["tweet_id"]),
+                        "expected_url": media["source_url"],
+                        "expected_local_path": media.get("local_source_path"),
+                        "expected_sha": media.get("file_sha256"),
+                    },
                 )
             )
         return queued
@@ -155,7 +184,13 @@ class EnrichmentCoordinator:
             self.queue.enqueue(
                 f"ocr:{media_id}:{media['file_sha256']}:{self.OCR_PROCESSOR_VERSION}",
                 "ocr",
-                {"media_id": media_id},
+                {
+                    "media_id": media_id,
+                    "tweet_id": str(media["tweet_id"]),
+                    "expected_url": media["source_url"],
+                    "expected_local_path": media.get("local_source_path"),
+                    "expected_sha": media.get("file_sha256"),
+                },
             )
         )
 
@@ -182,12 +217,18 @@ class EnrichmentCoordinator:
                     f"static-image-download:{media_id}:{self._hash(source_key)}:"
                     f"{self.MEDIA_PROCESSOR_VERSION}",
                     "static-image-download",
-                    {"media_id": media_id},
+                    {
+                        "media_id": media_id,
+                        "tweet_id": str(media["tweet_id"]),
+                        "expected_url": media["source_url"],
+                        "expected_local_path": media.get("local_source_path"),
+                        "expected_sha": media.get("file_sha256"),
+                    },
                 )
             )
         return queued
 
-    def enqueue_for_bookmark(self, tweet_id: str) -> int:
+    def enqueue_for_bookmark(self, tweet_id: str, *, refresh_links: bool = False) -> int:
         detail = self.db.get_bookmark(tweet_id)
         if detail is None:
             raise KeyError(tweet_id)
@@ -205,24 +246,78 @@ class EnrichmentCoordinator:
                 self.queue.enqueue(
                     key,
                     "media-download",
-                    {"media_id": str(media["media_id"])},
+                    {
+                        "media_id": str(media["media_id"]),
+                        "tweet_id": tweet_id,
+                        "expected_url": media["source_url"],
+                        "expected_local_path": media.get("local_source_path"),
+                        "expected_sha": media.get("file_sha256"),
+                    },
                 )
             )
         for link in self.db.list_links(tweet_id):
-            if link.get("content_hash"):
+            if (
+                not refresh_links
+                and link.get("content_hash")
+                and link.get("evidence_status") in {"partial", "extracted"}
+            ):
                 continue
             key = (
-                f"link-extract:{self._hash(str(link['original_url']))}:"
+                f"link-extract:{link['id']}:{self._hash(str(link['original_url']))}:"
                 f"{self.LINK_PROCESSOR_VERSION}"
             )
-            queued += int(self.queue.enqueue(key, "link-extract", {"link_id": int(link["id"])}))
-        conversation_id = str(detail.get("conversation_id") or tweet_id)
-        thread_key = f"thread-build:{conversation_id}:{self.THREAD_PROCESSOR_VERSION}"
-        queued += int(self.queue.enqueue(thread_key, "thread-build", {"tweet_id": tweet_id}))
+            if refresh_links:
+                key += ":refresh:" + str(uuid.uuid4())
+            queued += int(
+                self.queue.enqueue(
+                    key,
+                    "link-extract",
+                    {"link_id": int(link["id"]), "tweet_id": tweet_id, "refresh": refresh_links},
+                )
+            )
+        parents = {str(post["tweet_id"]) for post in self.db.get_thread(tweet_id)}
+        parents.update(
+            str(row[0])
+            for row in self.db.connection.execute(
+                "SELECT DISTINCT d.parent_tweet_id FROM documents d, "
+                "json_each(d.provenance_json, '$.tweet_ids') member "
+                "WHERE d.kind='thread' AND member.value=?",
+                (tweet_id,),
+            )
+        )
+        queued += sum(self._enqueue_thread(parent) for parent in sorted(parents))
         return queued
 
-    def enqueue_all(self) -> int:
-        return sum(self.enqueue_for_bookmark(tweet_id) for tweet_id in self.db.list_bookmark_ids())
+    def _enqueue_thread(self, tweet_id: str) -> int:
+        detail = self.db.get_bookmark(tweet_id)
+        if detail is None:
+            return 0
+        conversation_id = str(detail.get("conversation_id") or tweet_id)
+        thread_hash = canonical_json_hash(self.db.get_thread(tweet_id))
+        thread_key = (
+            f"thread-build:{conversation_id}:{tweet_id}:{thread_hash}:"
+            f"{self.THREAD_PROCESSOR_VERSION}"
+        )
+        current = self.db.connection.execute(
+            "SELECT 1 FROM documents WHERE document_id=? AND active=1",
+            (f"thread:{conversation_id}:{tweet_id}",),
+        ).fetchone()
+        return int(
+            self.queue.enqueue(
+                thread_key,
+                "thread-build",
+                {"tweet_id": tweet_id},
+                rebuild_completed=current is None,
+            )
+        )
+
+    def enqueue_all(
+        self, tweet_ids: list[str] | None = None, *, refresh_links: bool = False
+    ) -> int:
+        ids = tweet_ids if tweet_ids is not None else self.db.list_bookmark_ids()
+        return sum(
+            self.enqueue_for_bookmark(tweet_id, refresh_links=refresh_links) for tweet_id in ids
+        )
 
     def _media_path(self, media: dict[str, Any]) -> Path:
         relative = media.get("local_relative_path")
@@ -234,25 +329,45 @@ class EnrichmentCoordinator:
             raise ValueError("media path escaped the data directory")
         return path
 
+    def _media_input(self, payload: dict[str, Any]) -> dict[str, Any]:
+        media = self.db.get_media(str(payload["media_id"]))
+        if not media or not media.get("active"):
+            raise ValueError("media input no longer current")
+        if "expected_url" not in payload:
+            raise ValueError("legacy media job needs a fresh validated operation")
+        if (
+            payload["expected_url"] != media["source_url"]
+            or payload.get("expected_local_path") != media.get("local_source_path")
+            or (payload.get("expected_sha") and payload["expected_sha"] != media.get("file_sha256"))
+        ):
+            raise ValueError("media job input changed")
+        return media
+
     def _handle_media(self, payload: dict[str, Any]) -> None:
         media_id = str(payload["media_id"])
-        media = self.db.get_media(media_id)
-        if media is None:
-            raise KeyError(media_id)
+        media = self._media_input(payload)
+        if media is None or not media.get("active"):
+            raise ValueError("media input no longer current")
         source_path = media.get("local_source_path")
         if source_path:
             path = Path(str(source_path)).expanduser()
             asset = self.downloader.import_file(path)
         else:
             asset = self.downloader.download(str(media["source_url"]))
-        self.db.store_media_asset(media_id, asset)
+        self.db.store_media_asset(
+            media_id,
+            asset,
+            expected_source_url=str(media["source_url"]),
+            expected_local_source_path=media.get("local_source_path"),
+            expected_file_sha256=media.get("file_sha256"),
+        )
         self._enqueue_media_text(media_id)
 
     def _handle_static_image(self, payload: dict[str, Any]) -> None:
         media_id = str(payload["media_id"])
-        media = self.db.get_media(media_id)
-        if media is None:
-            raise KeyError(media_id)
+        media = self._media_input(payload)
+        if media is None or not media.get("active"):
+            raise ValueError("media input no longer current")
         if not is_static_image(str(media["media_type"]), media.get("mime_type")):
             raise ValueError(f"media is not a static image: {media_id}")
         source_path = media.get("local_source_path")
@@ -261,25 +376,81 @@ class EnrichmentCoordinator:
             if source_path
             else self.downloader.download(str(media["source_url"]))
         )
-        self.db.store_media_asset(media_id, asset)
+        self.db.store_media_asset(
+            media_id,
+            asset,
+            expected_source_url=str(media["source_url"]),
+            expected_local_source_path=media.get("local_source_path"),
+            expected_file_sha256=media.get("file_sha256"),
+        )
         self._enqueue_image_ocr(media_id)
 
     def _handle_link(self, payload: dict[str, Any]) -> None:
         link_id = int(payload["link_id"])
         link = self.db.get_link(link_id)
-        if link is None:
-            raise KeyError(link_id)
-        page = self.link_extractor.extract(str(link["original_url"]))
+        if link is None or not link.get("active"):
+            raise ValueError("link input no longer current")
+        cached = next(
+            (
+                item
+                for item in self.db.list_links()
+                if item["original_url"] == link["original_url"]
+                and item.get("content_hash")
+                and item.get("evidence_status") in {"partial", "extracted"}
+            ),
+            None,
+        )
+        if cached and not payload.get("refresh"):
+            page = ExtractedPage(
+                original_url=str(link["original_url"]),
+                resolved_url=str(cached["resolved_url"]),
+                http_status=cached["http_status"],
+                content_type=cached["content_type"],
+                title=cached["title"],
+                author=cached["author"],
+                publication_date=cached["publication_date"],
+                markdown=cached["extracted_markdown"],
+                text=cached["extracted_text"],
+                content_hash=cached["content_hash"],
+                evidence_status=cached["evidence_status"],
+                fetched_at=cached["crawled_at"],
+            )
+        else:
+            try:
+                page = self.link_extractor.extract(str(link["original_url"]))
+            except Exception as exc:
+                import httpx
+
+                retryable = isinstance(exc, (TimeoutError, httpx.TransportError, OSError))
+                self.db.store_link_extraction(
+                    link_id,
+                    ExtractedPage(
+                        original_url=str(link["original_url"]),
+                        resolved_url=str(link["original_url"]),
+                        http_status=None,
+                        content_type=None,
+                        title=None,
+                        author=None,
+                        publication_date=None,
+                        markdown="",
+                        text="",
+                        content_hash="",
+                        evidence_status="retryable" if retryable else "failed",
+                    ),
+                )
+                raise
         self.db.store_link_extraction(link_id, page)
+        if page.evidence_status == "retryable":
+            raise RetryableExtractionError(page.retry_after)
 
     def _handle_thread(self, payload: dict[str, Any]) -> None:
         build_thread_document(self.db, str(payload["tweet_id"]))
 
     def _handle_ocr(self, payload: dict[str, Any]) -> None:
         media_id = str(payload["media_id"])
-        media = self.db.get_media(media_id)
-        if media is None:
-            raise KeyError(media_id)
+        media = self._media_input(payload)
+        if media is None or not media.get("active"):
+            raise ValueError("media input no longer current")
         result = self.ocr_processor.process(self._media_path(media))
         input_hash = str(media["file_sha256"])
         content_hash = canonical_json_hash(
@@ -306,9 +477,9 @@ class EnrichmentCoordinator:
         if self.vision_processor is None:
             raise RuntimeError("vision job was queued without a configured vision processor")
         media_id = str(payload["media_id"])
-        media = self.db.get_media(media_id)
-        if media is None:
-            raise KeyError(media_id)
+        media = self._media_input(payload)
+        if media is None or not media.get("active"):
+            raise ValueError("media input no longer current")
         input_hash = str(media["file_sha256"])
         result: VisionResult = self.vision_processor.process(
             self._media_path(media), sha256=input_hash
@@ -336,14 +507,18 @@ class EnrichmentCoordinator:
 
     def _handle_transcript(self, payload: dict[str, Any]) -> None:
         media_id = str(payload["media_id"])
-        media = self.db.get_media(media_id)
-        if media is None:
-            raise KeyError(media_id)
+        media = self._media_input(payload)
+        if media is None or not media.get("active"):
+            raise ValueError("media input no longer current")
         path = self._media_path(media)
         if path.stat().st_size > self.transcription_max_bytes:
             raise ValueError("media exceeds transcription byte limit")
         duration = media.get("duration_seconds")
-        if duration is not None and float(duration) > self.transcription_max_seconds:
+        if (
+            duration is None
+            or float(duration) <= 0
+            or float(duration) > self.transcription_max_seconds
+        ):
             raise ValueError("media exceeds transcription duration limit")
         temp_dir = self.data_dir / "media" / ".tmp"
         temp_dir.mkdir(parents=True, exist_ok=True)
@@ -382,7 +557,7 @@ class EnrichmentCoordinator:
             content_hash=content_hash,
         )
 
-    def process(self, *, budget: int) -> WorkerSummary:
+    def process(self, *, budget: int, tweet_ids: list[str] | None = None) -> WorkerSummary:
         worker = JobWorker(
             self.queue,
             {
@@ -394,7 +569,18 @@ class EnrichmentCoordinator:
                 "transcript": self._handle_transcript,
             },
         )
-        return worker.run(limit=budget)
+        total = WorkerSummary(claimed=0, completed=0, failed=0)
+        deadline = time.monotonic() + 60
+        while total.claimed < budget and time.monotonic() < deadline:
+            summary = worker.run(limit=1, tweet_ids=tweet_ids)
+            total = WorkerSummary(
+                total.claimed + summary.claimed,
+                total.completed + summary.completed,
+                total.failed + summary.failed,
+            )
+            if summary.claimed == 0:
+                break
+        return total
 
     def process_static_images(
         self,
@@ -444,21 +630,21 @@ class EnrichmentCoordinator:
         indexed_ids: set[str] = set()
         if records:
             try:
-                visual_index.index_images(records)
+                visual_index.index_images(visual_index.pending_images(records, budget))
             except Exception as exc:
-                errors.append(f"visual index: {exc}")
+                errors.append(f"visual index: {safe_error(exc)}")
             try:
-                indexed_ids = visual_index.indexed_media_ids()
+                indexed_ids = visual_index.matching_media_ids(records)
             except Exception as exc:
                 if not errors:
-                    errors.append(f"visual index: {exc}")
+                    errors.append(f"visual index: {safe_error(exc)}")
 
         text_indexed = 0
         if document_index is not None:
             try:
-                text_indexed = ReindexService(self.db, document_index).run()
+                text_indexed = ReindexService(self.db, document_index).run(max_documents=budget)
             except Exception as exc:
-                errors.append(f"text index: {exc}")
+                errors.append(f"text index: {safe_error(exc)}")
 
         eligible_ids = {str(media["media_id"]) for media in eligible}
         return StaticImageProcessingSummary(

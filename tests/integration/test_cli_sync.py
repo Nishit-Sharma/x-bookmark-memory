@@ -173,9 +173,24 @@ def test_map_syncs_builds_private_html_opens_and_exits(tmp_path: Path, monkeypat
         "xbookmark.memory_map._tweet_vectors",
         lambda _index_dir: ([str(800 + index) for index in range(5)], vectors, 4),
     )
+    from types import SimpleNamespace
+
+    db = ArchiveDB.open(data_dir / "archive.sqlite3")
+    for media_id, parent_id in (("image-a", "800"), ("image-b", "800"), ("image-c", "801")):
+        # Preserve the existing post while adding independent media fixtures.
+        db.connection.execute(
+            "INSERT INTO media(media_id,tweet_id,source_url,media_type,updated_at) "
+            "VALUES(?,?,?,?,?)",
+            (media_id, parent_id, "https://example.com/" + media_id, "photo", "fixture"),
+        )
+        db.store_media_asset(
+            media_id, SimpleNamespace(relative_path=media_id + ".png", sha256="fixturehash")
+        )
+    db.close()
     visual_rows = [
         {
             "media_id": "image-a",
+            "source_hash": "fixturehash",
             "parent_tweet_id": "800",
             "text_model_id": "google/siglip2-base-patch16-224",
             "image_model_id": "google/siglip2-base-patch16-224",
@@ -184,6 +199,7 @@ def test_map_syncs_builds_private_html_opens_and_exits(tmp_path: Path, monkeypat
         },
         {
             "media_id": "image-b",
+            "source_hash": "fixturehash",
             "parent_tweet_id": "800",
             "text_model_id": "google/siglip2-base-patch16-224",
             "image_model_id": "google/siglip2-base-patch16-224",
@@ -192,6 +208,7 @@ def test_map_syncs_builds_private_html_opens_and_exits(tmp_path: Path, monkeypat
         },
         {
             "media_id": "image-c",
+            "source_hash": "fixturehash",
             "parent_tweet_id": "801",
             "text_model_id": "google/siglip2-base-patch16-224",
             "image_model_id": "google/siglip2-base-patch16-224",

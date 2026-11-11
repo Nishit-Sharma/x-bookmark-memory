@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
 import os
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
-from typing import TextIO
+from typing import Any, TextIO
 
 from xbookmark.config import Settings
 from xbookmark.db import ArchiveDB
@@ -84,6 +87,7 @@ class SyncSummary:
     enriched: int = 0
     failed_enrichment: int = 0
     already_running: bool = False
+    receipt: dict[str, Any] | None = None
 
 
 class SyncService:
@@ -112,8 +116,10 @@ class SyncService:
         lock = ProcessLock(self.data_dir / "sync.lock")
         try:
             with lock:
+                started_at = datetime.now(UTC).isoformat()
                 cursor = self.db.get_source_checkpoint(name)
                 bookmarks = list(source.iter_bookmarks(cursor))
+                changed_ids: list[str] = []
                 inserted = 0
                 updated = 0
                 with self.db.connection:
@@ -121,18 +127,40 @@ class SyncService:
                         result = self.db.upsert_source_bookmark(bookmark, commit=False)
                         inserted += int(result.inserted)
                         updated += int(result.updated)
+                        if result.inserted or result.updated:
+                            changed_ids.append(bookmark.tweet_id)
                     if self.before_checkpoint is not None:
                         self.before_checkpoint()
                     self.db.set_source_checkpoint(name, source.checkpoint(), commit=False)
+                    receipt = {
+                        "run_id": str(uuid.uuid4()),
+                        "source": name,
+                        "started_at": started_at,
+                        "finished_at": datetime.now(UTC).isoformat(),
+                        "imported_rows": len(bookmarks),
+                        "inserted": inserted,
+                        "updated": updated,
+                        "remote_coverage": "unknown",
+                        "previous_boundary_reached": "unknown",
+                        "agent_read_status": "not_opened",
+                        **getattr(source, "receipt", {}),
+                    }
+                    self.db.connection.execute(
+                        "INSERT INTO sync_receipts VALUES (?, ?, ?)",
+                        (receipt["run_id"], json.dumps(receipt), receipt["finished_at"]),
+                    )
 
-                if not enrich:
-                    return SyncSummary(inserted=inserted, updated=updated)
                 coordinator = build_enrichment_coordinator(self.db, self.settings)
-                queued = coordinator.enqueue_all()
+                queued = coordinator.enqueue_all(changed_ids)
+                if not enrich:
+                    return SyncSummary(
+                        inserted=inserted, updated=updated, queued=queued, receipt=receipt
+                    )
                 worker = coordinator.process(budget=enrich_budget)
                 return SyncSummary(
                     inserted=inserted,
                     updated=updated,
+                    receipt=receipt,
                     queued=queued,
                     enriched=worker.completed,
                     failed_enrichment=worker.failed,

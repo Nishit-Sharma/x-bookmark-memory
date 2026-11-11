@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 PYTHON=${PYTHON:-"$ROOT/.venv/bin/python"}
+cd "$ROOT"
 
 "$PYTHON" -m pytest -q
 "$PYTHON" -m ruff check src tests

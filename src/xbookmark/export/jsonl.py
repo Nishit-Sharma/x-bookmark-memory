@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -8,6 +9,12 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from xbookmark.db import ArchiveDB
 
 _SECRET_QUERY_KEYS = {
+    "api_key",
+    "x_api_key",
+    "apikey",
+    "credential",
+    "x-goog-credential",
+    "x-goog-signature",
     "signature",
     "sig",
     "token",
@@ -27,29 +34,72 @@ def _signed_url(url: str) -> bool:
         keys = {key.lower() for key, _ in parse_qsl(urlsplit(url).query, keep_blank_values=True)}
     except ValueError:
         return False
-    return bool(keys & _SECRET_QUERY_KEYS)
+    return any(_secret_field(key) for key in keys)
 
 
 def _secret_field(key: str) -> bool:
     normalized = key.lower().replace("-", "_")
     return normalized in {item.replace("-", "_") for item in _SECRET_QUERY_KEYS} or any(
-        part in normalized for part in ("token", "password", "secret", "cookie")
+        part in normalized
+        for part in ("token", "password", "secret", "cookie", "signature", "credential")
     )
 
 
-def _sanitize_url(value: str) -> str:
+def _sanitize_url(value: str, depth: int = 0) -> str:
     try:
         parsed = urlsplit(value)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+            return value
         pairs = parse_qsl(parsed.query, keep_blank_values=True)
+
+        def nested(item: str) -> str:
+            if depth >= 4:
+                # Do not relay arbitrarily deep URL encoding as apparently safe text.
+                return "[redacted nested value]"
+            decoded = item
+            from urllib.parse import unquote
+
+            for _ in range(4):
+                if "http://" in decoded.lower() or "https://" in decoded.lower():
+                    return _sanitize_text(decoded, depth + 1)
+                changed = unquote(decoded)
+                if changed == decoded:
+                    break
+                decoded = changed
+            if unquote(decoded) != decoded or re.search(
+                r"(?:token|api.?key|credential|signature)(?:=|%3d)", decoded, re.I
+            ):
+                return "[redacted nested value]"
+            return item
+
+        clean = [(key, nested(item)) for key, item in pairs if not _secret_field(key)]
+        # Fragments can contain OAuth tokens or signed query parameters too.
+        fragment = parsed.fragment
+        fragment_pairs = parse_qsl(fragment.lstrip("?"), keep_blank_values=True)
+        clean_fragments = [(k, nested(v)) for k, v in fragment_pairs if not _secret_field(k)]
+        if clean_fragments != fragment_pairs:
+            fragment = urlencode(clean_fragments)
+        netloc = parsed.netloc
+        if parsed.username or parsed.password:
+            host = parsed.hostname or ""
+            if ":" in host:
+                host = f"[{host}]"
+            netloc = host + (f":{parsed.port}" if parsed.port else "")
+        if clean == pairs and netloc == parsed.netloc and fragment == parsed.fragment:
+            return value
+        return urlunsplit((parsed.scheme, netloc, parsed.path, urlencode(clean), fragment))
     except ValueError:
-        return value
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        return value
-    clean = [(key, item) for key, item in pairs if not _secret_field(key)]
-    if len(clean) == len(pairs):
-        return value
-    return urlunsplit(
-        (parsed.scheme, parsed.netloc, parsed.path, urlencode(clean), parsed.fragment)
+        # A recognizable credential URL must not escape because its port is malformed.
+        return "[redacted URL]"
+
+
+def _sanitize_text(value: str, depth: int = 0) -> str:
+    # Handle every URL in prose, not just fields that contain exactly one URL.
+    return re.sub(
+        r"https?://[^\s<>\"']+",
+        lambda match: _sanitize_url(match[0], depth),
+        value,
+        flags=re.IGNORECASE,
     )
 
 
@@ -64,7 +114,7 @@ def _sanitize(value: Any) -> Any:
     if isinstance(value, tuple):
         return [_sanitize(item) for item in value]
     if isinstance(value, str):
-        return _sanitize_url(value)
+        return _sanitize_text(value)
     return value
 
 

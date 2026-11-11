@@ -37,7 +37,9 @@ def image(media_id: str, source_hash: str) -> VisualImageRecord:
 def test_visual_index_is_idempotent_and_rebuild_replaces_rows(tmp_path: Path) -> None:
     pytest.importorskip("lancedb")
     embeddings = FixtureVisualEmbeddings()
-    index = LanceVisualIndex(tmp_path / "lancedb", embeddings)
+    index = LanceVisualIndex(
+        tmp_path / "lancedb", embeddings, current_media=lambda media, parent, digest: True
+    )
     first = [image("m1", "a" * 64), image("m2", "b" * 64)]
 
     assert index.index_images(first) == 2
@@ -72,7 +74,9 @@ def test_visual_index_rebuilds_when_encoder_changes(tmp_path: Path) -> None:
 
     replacement = LanceVisualIndex(tmp_path / "lancedb", ReplacementEmbeddings())
 
-    assert replacement.index_images(records) == 2
+    with pytest.raises(RuntimeError, match="explicit full visual rebuild"):
+        replacement.index_images(records)
+    assert replacement.rebuild(records) == 2
     assert replacement.indexed_media_ids() == {"m1", "m2"}
     assert old_index.indexed_media_ids() == set()
     rows = replacement.image_vectors()

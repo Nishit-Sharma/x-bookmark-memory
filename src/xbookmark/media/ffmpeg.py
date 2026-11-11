@@ -8,8 +8,9 @@ from xbookmark.index.embeddings import OptionalFeatureUnavailable
 
 
 class FFmpegAudioExtractor:
-    def __init__(self, *, timeout_seconds: float = 300.0) -> None:
+    def __init__(self, *, timeout_seconds: float = 300.0, max_seconds: int = 3600) -> None:
         self.timeout_seconds = timeout_seconds
+        self.max_seconds = max_seconds
 
     def extract(self, source: Path, destination: Path) -> Path:
         executable = shutil.which("ffmpeg")
@@ -26,6 +27,8 @@ class FFmpegAudioExtractor:
                 "-y",
                 "-i",
                 str(source),
+                "-t",
+                str(self.max_seconds),
                 "-vn",
                 "-ac",
                 "1",

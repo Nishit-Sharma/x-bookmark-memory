@@ -165,7 +165,7 @@ def normalize_xarchive_record(record: dict[str, Any]) -> SourceBookmark:
     return SourceBookmark(
         tweet_id=tweet_id,
         canonical_url=canonical_url,
-        text=_string(record.get("full_text") or record.get("text") or record.get("note_tweet_text"))
+        text=_string(record.get("note_tweet_text") or record.get("full_text") or record.get("text"))
         or "",
         created_at=_parse_datetime(record.get("created_at")),
         bookmarked_at=_parse_datetime(record.get("bookmarked_at") or record.get("saved_at")),
