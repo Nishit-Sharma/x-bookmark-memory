@@ -284,6 +284,34 @@ class AuthorThreadTests(unittest.TestCase):
                 self.assertNotIn("author_thread", json.loads(result.output))
                 mocked.assert_not_called()
 
+    def test_show_more_threads_fetches_connected_reply(self):
+        first = page(tweet("100"))
+        first["data"]["instructions"][0]["entries"].append(
+            {
+                "entryId": "cursor-show-more",
+                "content": {"cursorType": "ShowMoreThreads", "value": "next"},
+            }
+        )
+        result = self.run_pages(
+            {("100", None): first, ("100", "next"): page(tweet("101", "100"))}
+        )
+        self.assertEqual([p["tweet_id"] for p in result["posts"]], ["100", "101"])
+        self.assertEqual(result["pages_fetched"], 2)
+        self.assertEqual(result["stop_reason"], "visible_pages_exhausted")
+        self.assertFalse(result["unsupported_cursors_seen"])
+
+    def test_unknown_cursor_still_reports_partial(self):
+        first = page(tweet("100"))
+        first["data"]["instructions"][0]["entries"].append(
+            {
+                "entryId": "cursor-future",
+                "content": {"cursorType": "FutureUnknown", "value": "next"},
+            }
+        )
+        result = self.run_pages({("100", None): first})
+        self.assertEqual(result["stop_reason"], "unsupported_cursor")
+        self.assertEqual(result["pages_fetched"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

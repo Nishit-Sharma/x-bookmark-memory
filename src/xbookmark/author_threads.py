@@ -72,7 +72,7 @@ def parse_page(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]
         ]
         for item in [content, *items]:
             cursor_type = item.get("cursorType")
-            if cursor_type == "Bottom" and isinstance(item.get("value"), str):
+            if cursor_type in {"Bottom", "ShowMoreThreads"} and isinstance(item.get("value"), str):
                 cursors.append(item["value"])
             elif cursor_type and cursor_type != "Top":
                 other_cursors = True
