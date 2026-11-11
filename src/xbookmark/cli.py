@@ -9,6 +9,7 @@ from typing import Annotated
 
 import typer
 
+from xbookmark.author_threads import inspect_author_thread
 from xbookmark.config import Settings
 from xbookmark.db import ArchiveDB
 from xbookmark.doctor import Doctor
@@ -331,14 +332,30 @@ def memory_map(
 def show(
     tweet_id: str,
     data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+    evidence: Annotated[
+        bool, typer.Option("--evidence", help="Show compact source and media provenance.")
+    ] = False,
+    thread: Annotated[
+        bool,
+        typer.Option(
+            "--thread/--no-thread",
+            help="Include bounded original-author replies (cached for 24 hours).",
+        ),
+    ] = True,
+    refresh_thread: Annotated[bool, typer.Option("--refresh-thread")] = False,
+    offline: Annotated[
+        bool, typer.Option("--offline", help="Use archived/cached evidence only.")
+    ] = False,
 ) -> None:
-    db = _db(data_dir)
-    detail = db.get_bookmark(tweet_id)
-    if detail is None:
-        db.close()
-        raise typer.Exit(code=1)
-    typer.echo(json.dumps(detail, ensure_ascii=False, default=str, indent=2))
-    db.close()
+    with closing(_db(data_dir)) as db:
+        detail = db.get_bookmark_evidence(tweet_id) if evidence else db.get_bookmark(tweet_id)
+        if detail is None:
+            raise typer.Exit(code=1)
+        if thread:
+            detail["author_thread"] = inspect_author_thread(
+                db, detail, Settings.load(), refresh=refresh_thread, offline=offline
+            )
+        typer.echo(json.dumps(detail, ensure_ascii=False, default=str, indent=2))
 
 
 def _hybrid(db: ArchiveDB) -> LanceHybridIndex:

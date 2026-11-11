@@ -133,6 +133,11 @@ xbookmark search 'after:2026-01-01 before:2026-09-01 retrieval'
 
 Supported filters are `from:`, `domain:`, `folder:`, `has:media`, `has:link`, `kind:`, `after:YYYY-MM-DD`, and `before:YYYY-MM-DD`.
 
+`domain:` matches the URL hostname or its subdomains in either the archived
+original link or an already resolved destination. It does not fetch redirects
+during search. A hostname prefix, user-info field or URL inside a query string
+does not count as a domain match.
+
 With the `search` extra installed, build or refresh the local semantic index:
 
 ```sh
@@ -148,6 +153,26 @@ Inspect one archived bookmark with its normalized metadata, media, links, and pr
 ```sh
 xbookmark show 1234567890123456789
 ```
+
+For a smaller structured evidence record:
+
+```sh
+xbookmark show 1234567890123456789 --evidence
+```
+
+This includes the canonical post, stored source revision, archived original and
+resolved links, media paths/status/errors, and indexed document IDs, hashes and
+provenance. It omits the raw export and extracted page/OCR/description/transcript
+bodies; availability flags say whether those bodies are stored. Plain `show`
+retains its full output. Paths and status describe the archive, not proof that
+the file still exists or its pixels were inspected. Foreground visual indexing
+covers static images; a pending video or GIF does not imply a failed photo index.
+The command uses the existing archive-opening behavior and filesystem permissions.
+
+An empty query lists newest bookmarks using the source collection order where
+available. A text query ranks relevance. `saved_at`/`first_bookmarked_at` can
+reflect first observation when the source supplies no bookmark timestamp;
+`source_revision` is an opaque source ordering value, not a timestamp.
 
 ## Enrich links and media
 
@@ -291,3 +316,13 @@ SQLite is canonical. It stores bookmarks, authors, collections, links, media met
 Downloaded media is content-addressed by SHA-256. LanceDB is disposable search state and can be rebuilt with `xbookmark reindex`. No analytics or telemetry are sent by X Bookmark Memory.
 
 More detail is in `docs/architecture.md` and `docs/superpowers/specs/2026-08-24-x-bookmark-memory-design.md`.
+
+## Original-author follow-up replies
+
+`xbookmark show <id>` now inspects the selected post's original-author reply chain by default. It uses the installed tweetxvault library and the configured account/browser, not the paid X API. Results are cached privately for 24 hours and indexed as an `author_thread` document attached to the bookmark. No reply is added to the bookmark collection, no whole-archive thread sync runs, and no external links/media are fetched automatically.
+
+Use `--refresh-thread` for a fresh bounded read, `--offline` for cached evidence only, or `--no-thread` for the old root-only output. The same options apply with `--evidence`. The optional tweetxvault package must exist in this runtime; SOCKS-configured environments also require HTTPX's optional `socksio` dependency. Failure is reported inside `author_thread` while the root remains readable.
+
+Coverage is deliberately bounded: six TweetDetail requests, sixty selected posts, stable author ID, parent-linked self-replies only. Bottom cursors and terminal author replies are followed; other cursor types are reported unsupported. Quotes and disconnected author/audience branches are excluded. Inspect `status`, `stop_reason`, `cache`, `fetched_at`, `pages_fetched`, and `coverage_note`; even `observed` is not an exhaustive claim. Every selected post has its source URL, parent, links and source hash. Historical posts missing from a refresh are labeled separately. No raw response, cookies, opaque cursors or unselected audience posts are stored in the thread document.
+
+The deterministic thread tests need only the normal runtime: `PYTHONPATH=src python tests/unit/test_author_threads.py`. They also run under the normal pytest suite.
