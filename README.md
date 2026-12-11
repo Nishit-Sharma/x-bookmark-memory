@@ -1,8 +1,12 @@
 # X Bookmark Memory
 
-## 0.2.0 review candidate
+X Bookmark Memory turns your X bookmarks into a private archive that an agent can search on demand. It keeps the original post data, author metadata, folders, links, media references, X Article text, and enrichment results in a local SQLite database. Downloaded media is stored by SHA-256. Optional LanceDB, FastEmbed, and local Transformers indexing adds semantic retrieval without making the vector index the source of truth.
 
-This candidate is staged separately from production. See [FIXES.md](FIXES.md) for
+The default sync path uses [tweetxvault](https://github.com/lhl/tweetxvault). You can also import xarchive or Scrollmark JSON, or use the official X bookmarks API with your own OAuth token.
+
+## Status (0.2.0)
+
+Version 0.2.0 is a review candidate. See [FIXES.md](FIXES.md) for
 all 17 audit IDs and remaining limits, and [bounded repair plan](docs/repair-plan.md)
 for later activation, snapshot migration and selected evidence repair. None of
 those real-archive operations are implied by building this source.
@@ -24,11 +28,6 @@ independently established. Read [evidence contract](docs/evidence-contract.md).
 The schema upgrade is additive but intentionally explicit for existing archives.
 Normal CLI commands refuse legacy schemas. Never run `migrate --confirm` on the
 real archive until the backup, snapshot and rollback plan has been reviewed.
-
-
-X Bookmark Memory turns your X bookmarks into a private archive that an agent can search on demand. It keeps the original post data, author metadata, folders, links, media references, X Article text, and enrichment results in a local SQLite database. Downloaded media is stored by SHA-256. Optional LanceDB, FastEmbed, and local Transformers indexing adds semantic retrieval without making the vector index the source of truth.
-
-The default sync path uses [tweetxvault](https://github.com/lhl/tweetxvault). You can also import xarchive or Scrollmark JSON, or use the official X bookmarks API with your own OAuth token.
 
 ## Specs and design docs
 
